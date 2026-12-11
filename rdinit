@@ -1,0 +1,463 @@
+#!/usr/bin/env sh
+# rdinit - Self-locating bootstrap & launcher for REFdeck.
+# Automatically detects the cloned REFdeck repository path, creates/repairs .venv
+# (or falls back directly to Python if venv cannot be created), installs
+# REFdeck, links `rdinit`, `refdeck`, and `rdrename` onto PATH, and launches
+# REFdeck in the current project directory.
+
+set -eu
+
+resolve_script_dir() {
+    source_path="$1"
+    case "$source_path" in
+        */*) ;;
+        *)
+            resolved_cmd="$(command -v "$source_path" 2>/dev/null || true)"
+            if [ -n "$resolved_cmd" ]; then
+                source_path="$resolved_cmd"
+            fi
+            ;;
+    esac
+
+    while [ -L "$source_path" ]; do
+        dir_part="$(CDPATH= cd -P -- "$(dirname -- "$source_path")" && pwd)"
+        link_target="$(readlink "$source_path")"
+        case "$link_target" in
+            /*) source_path="$link_target" ;;
+            *) source_path="$dir_part/$link_target" ;;
+        esac
+    done
+    CDPATH= cd -P -- "$(dirname -- "$source_path")" && pwd
+}
+
+print_usage() {
+    cat <<'EOF'
+Usage: rdinit [RDINIT_OPTIONS] [REFDECK_OPTIONS]
+
+Bootstrap REFdeck from its cloned repository and launch it in the current directory.
+
+rdinit options:
+  --install-only, --setup   Install REFdeck and PATH links without starting the server
+  --reinstall               Reinstall REFdeck into .venv
+  --update                  Upgrade REFdeck and build dependencies from PyPI
+  --direct                  Run directly with Python without creating a virtual environment
+  --run                     Start REFdeck even when invoked from the REFdeck repo itself
+  --help, -h                Show this help message and exit
+
+Any other options (such as --port, --no-browser, --directory, --version)
+are passed directly to `refdeck`. Run `refdeck --help` for server options.
+EOF
+}
+
+find_python() {
+    for candidate in python3 python; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+            if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+                command -v "$candidate"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+check_env_ready() {
+    "$1" - "$2" "$3" <<'PYEOF'
+import hashlib
+import importlib.util
+import pathlib
+import sys
+
+pyproject_path = pathlib.Path(sys.argv[1])
+stamp_path = pathlib.Path(sys.argv[2])
+
+expected_hash = hashlib.sha256(pyproject_path.read_bytes()).hexdigest()
+current_hash = stamp_path.read_text(encoding="utf-8").strip() if stamp_path.is_file() else ""
+if current_hash != expected_hash:
+    sys.exit(2)
+
+if importlib.util.find_spec("refdeck") is None:
+    sys.exit(3)
+
+sys.exit(0)
+PYEOF
+}
+
+compute_pyproject_hash() {
+    "$1" - "$2" <<'PYEOF'
+import hashlib
+import pathlib
+import sys
+
+print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())
+PYEOF
+}
+
+package_importable() {
+    "$1" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('refdeck') is not None else 1)" 2>/dev/null
+}
+
+install_into_python() {
+    py_exe="$1"
+    repo_dir="$2"
+    user_flag="$3"
+    force_flag="$4"
+
+    if [ -n "$user_flag" ]; then
+        "$py_exe" -m pip install --user -e "$repo_dir" 2>/dev/null || \
+            "$py_exe" -m pip install --user --no-build-isolation -e "$repo_dir" 2>/dev/null || \
+            "$py_exe" -m pip install --user --break-system-packages -e "$repo_dir" 2>/dev/null || \
+            "$py_exe" -m pip install --user --break-system-packages --no-build-isolation -e "$repo_dir" 2>/dev/null || \
+            return 0
+        return 0
+    fi
+
+    upgrade_flag=""
+    if [ "$force_flag" -eq 2 ]; then
+        upgrade_flag="--upgrade"
+    fi
+    # shellcheck disable=SC2086
+    "$py_exe" -m pip install $upgrade_flag -e "$repo_dir" || \
+        "$py_exe" -m pip install --no-build-isolation $upgrade_flag -e "$repo_dir"
+}
+
+try_create_venv() {
+    py_exe="$1"
+    venv_dir="$2"
+    venv_py="$venv_dir/bin/python"
+
+    # Clean broken/foreign venvs (e.g., dangling python3 symlink across PRoot/Termux).
+    if [ -e "$venv_dir" ] || [ -L "$venv_dir" ]; then
+        if [ ! -x "$venv_py" ] || ! "$venv_py" -c 'import sys' 2>/dev/null; then
+            printf 'Removing broken virtual environment at %s...\n' "$venv_dir"
+            rm -rf "$venv_dir"
+        fi
+    fi
+
+    if [ -x "$venv_py" ] && "$venv_py" -c 'import sys' 2>/dev/null; then
+        return 0
+    fi
+
+    printf 'Creating REFdeck virtual environment at %s...\n' "$venv_dir"
+    if "$py_exe" -m venv --system-site-packages "$venv_dir" 2>/dev/null; then
+        return 0
+    fi
+
+    rm -rf "$venv_dir" 2>/dev/null || true
+    if "$py_exe" -m venv --system-site-packages --copies "$venv_dir" 2>/dev/null; then
+        return 0
+    fi
+
+    rm -rf "$venv_dir" 2>/dev/null || true
+    if "$py_exe" -m venv --system-site-packages --without-pip "$venv_dir" 2>/dev/null; then
+        return 0
+    fi
+
+    rm -rf "$venv_dir" 2>/dev/null || true
+    return 1
+}
+
+pick_bin_dir() {
+    if [ -n "${RDINIT_BIN_DIR:-}" ]; then
+        printf '%s\n' "$RDINIT_BIN_DIR"
+        return 0
+    fi
+    if [ -n "${PREFIX:-}" ] && [ -d "$PREFIX/bin" ] && [ -w "$PREFIX/bin" ]; then
+        case ":${PATH:-}:" in
+            *":$PREFIX/bin:"*)
+                printf '%s\n' "$PREFIX/bin"
+                return 0
+                ;;
+        esac
+    fi
+    printf '%s\n' "${XDG_BIN_HOME:-$HOME/.local/bin}"
+}
+
+link_command() {
+    target="$1"
+    dest="$2"
+    if [ -e "$dest" ] && [ ! -L "$dest" ]; then
+        rm -f "$dest" 2>/dev/null || true
+    fi
+    if ln -sfn "$target" "$dest" 2>/dev/null; then
+        return 0
+    fi
+    cat >"$dest" <<EOF
+#!/usr/bin/env sh
+exec "$target" "\$@"
+EOF
+    chmod +x "$dest"
+}
+
+write_direct_wrapper() {
+    py_exe="$1"
+    repo_dir="$2"
+    module_name="$3"
+    dest="$4"
+    extra_arg="${5:-}"
+    rm -f "$dest" 2>/dev/null || true
+    if [ -n "$extra_arg" ]; then
+        cat >"$dest" <<EOF
+#!/usr/bin/env sh
+PYTHONPATH="$repo_dir\${PYTHONPATH:+:\$PYTHONPATH}" exec "$py_exe" -m "$module_name" "$extra_arg" "\$@"
+EOF
+    else
+        cat >"$dest" <<EOF
+#!/usr/bin/env sh
+PYTHONPATH="$repo_dir\${PYTHONPATH:+:\$PYTHONPATH}" exec "$py_exe" -m "$module_name" "\$@"
+EOF
+    fi
+    chmod +x "$dest"
+}
+
+ensure_path_configured() {
+    bin_dir="$1"
+    case ":${PATH:-}:" in
+        *":$bin_dir:"*)
+            return 0
+            ;;
+    esac
+
+    export PATH="$bin_dir:$PATH"
+    if [ -n "${RDINIT_SKIP_RC:-}" ]; then
+        return 0
+    fi
+
+    export_line="export PATH=\"$bin_dir:\$PATH\""
+    updated_rc=""
+    for rc_file in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile"; do
+        if [ -f "$rc_file" ] && [ -w "$rc_file" ]; then
+            if ! grep -Fq "$bin_dir" "$rc_file" 2>/dev/null; then
+                printf '\n# Added by REFdeck rdinit\n%s\n' "$export_line" >>"$rc_file"
+                updated_rc="$rc_file"
+            fi
+        fi
+    done
+
+    if [ -z "$updated_rc" ] && [ -w "$HOME" ]; then
+        printf '# Added by REFdeck rdinit\n%s\n' "$export_line" >>"$HOME/.bashrc"
+        updated_rc="$HOME/.bashrc"
+    fi
+
+    if [ -n "$updated_rc" ]; then
+        printf 'Added %s to PATH in %s (restart shell or run: source %s)\n' \
+            "$bin_dir" "$updated_rc" "$updated_rc"
+    fi
+}
+
+REPO_DIR="$(resolve_script_dir "$0")"
+if [ ! -f "$REPO_DIR/pyproject.toml" ] || [ ! -d "$REPO_DIR/refdeck" ]; then
+    printf 'Error: Could not locate REFdeck repository files next to rdinit (%s).\n' "$REPO_DIR" >&2
+    exit 1
+fi
+
+INSTALL_ONLY=0
+FORCE_REINSTALL=0
+FORCE_RUN=0
+FORCE_DIRECT=0
+HAS_DIR_FLAG=0
+PASSTHROUGH_VERSION=0
+
+ARG_COUNT=$#
+IDX=0
+while [ "$IDX" -lt "$ARG_COUNT" ]; do
+    arg="$1"
+    shift
+    IDX=$((IDX + 1))
+    case "$arg" in
+        --install-only|--setup)
+            INSTALL_ONLY=1
+            ;;
+        --reinstall)
+            FORCE_REINSTALL=1
+            ;;
+        --update)
+            FORCE_REINSTALL=2
+            ;;
+        --direct)
+            FORCE_DIRECT=1
+            ;;
+        --run)
+            FORCE_RUN=1
+            ;;
+        --help|-h|--rdinit-help)
+            print_usage
+            exit 0
+            ;;
+        --directory|-d|--directory=*)
+            HAS_DIR_FLAG=1
+            set -- ${1+"$@"} "$arg"
+            ;;
+        --version|-V)
+            PASSTHROUGH_VERSION=1
+            set -- ${1+"$@"} "$arg"
+            ;;
+        *)
+            set -- ${1+"$@"} "$arg"
+            ;;
+    esac
+done
+
+VENV_DIR="${RDINIT_VENV_DIR:-$REPO_DIR/.venv}"
+VENV_PYTHON="$VENV_DIR/bin/python"
+USE_DIRECT=0
+ACTIVE_PYTHON=""
+
+if [ "$FORCE_DIRECT" -eq 1 ]; then
+    USE_DIRECT=1
+elif [ -x "$VENV_PYTHON" ] && "$VENV_PYTHON" -c 'import sys' 2>/dev/null; then
+    ACTIVE_PYTHON="$VENV_PYTHON"
+else
+    SYS_PYTHON="$(find_python || true)"
+    if [ -z "$SYS_PYTHON" ]; then
+        printf 'Error: Python 3.10+ is required but was not found on PATH.\n' >&2
+        printf 'Install Python first (Termux: pkg install python | Debian/Ubuntu: sudo apt install python3).\n' >&2
+        exit 1
+    fi
+    if try_create_venv "$SYS_PYTHON" "$VENV_DIR"; then
+        ACTIVE_PYTHON="$VENV_PYTHON"
+    else
+        printf 'Virtual environment unavailable; switching to direct Python mode...\n'
+        USE_DIRECT=1
+        ACTIVE_PYTHON="$SYS_PYTHON"
+    fi
+fi
+
+if [ "$USE_DIRECT" -eq 1 ] && [ -z "$ACTIVE_PYTHON" ]; then
+    ACTIVE_PYTHON="$(find_python || true)"
+    if [ -z "$ACTIVE_PYTHON" ]; then
+        printf 'Error: Python 3.10+ is required but was not found on PATH.\n' >&2
+        exit 1
+    fi
+fi
+
+if [ "$USE_DIRECT" -eq 0 ]; then
+    STAMP_FILE="$VENV_DIR/.rdinit_stamp"
+    NEEDS_INSTALL=0
+    if [ "$FORCE_REINSTALL" -gt 0 ]; then
+        NEEDS_INSTALL=1
+    elif ! check_env_ready "$ACTIVE_PYTHON" "$REPO_DIR/pyproject.toml" "$STAMP_FILE"; then
+        NEEDS_INSTALL=1
+    fi
+
+    if [ "$NEEDS_INSTALL" -eq 1 ]; then
+        if ! "$ACTIVE_PYTHON" -m pip --version >/dev/null 2>&1; then
+            if ! "$ACTIVE_PYTHON" -m ensurepip --upgrade >/dev/null 2>&1; then
+                SYS_PYTHON="$(find_python || true)"
+                if [ -n "$SYS_PYTHON" ]; then
+                    rm -rf "$VENV_DIR" 2>/dev/null || true
+                    if try_create_venv "$SYS_PYTHON" "$VENV_DIR" && "$VENV_PYTHON" -m pip --version >/dev/null 2>&1; then
+                        ACTIVE_PYTHON="$VENV_PYTHON"
+                    else
+                        printf 'pip unavailable inside venv; switching to direct Python mode...\n'
+                        USE_DIRECT=1
+                        rm -rf "$VENV_DIR" 2>/dev/null || true
+                        ACTIVE_PYTHON="$SYS_PYTHON"
+                    fi
+                else
+                    printf 'pip unavailable inside venv; switching to direct Python mode...\n'
+                    USE_DIRECT=1
+                    rm -rf "$VENV_DIR" 2>/dev/null || true
+                fi
+            fi
+        fi
+    fi
+
+    if [ "$USE_DIRECT" -eq 0 ] && [ "$NEEDS_INSTALL" -eq 1 ]; then
+        PYPROJECT_HASH="$(compute_pyproject_hash "$ACTIVE_PYTHON" "$REPO_DIR/pyproject.toml")"
+        printf 'Installing REFdeck from %s...\n' "$REPO_DIR"
+        if ! install_into_python "$ACTIVE_PYTHON" "$REPO_DIR" "" "$FORCE_REINSTALL"; then
+            printf 'pip inside venv failed; switching to direct Python mode...\n'
+            USE_DIRECT=1
+            ACTIVE_PYTHON="$(find_python || true)"
+        elif ! package_importable "$ACTIVE_PYTHON"; then
+            printf 'REFdeck package missing inside venv; switching to direct Python mode...\n'
+            USE_DIRECT=1
+            ACTIVE_PYTHON="$(find_python || true)"
+        else
+            printf '%s\n' "$PYPROJECT_HASH" >"$STAMP_FILE" 2>/dev/null || true
+        fi
+    fi
+fi
+
+if [ "$USE_DIRECT" -eq 1 ]; then
+    if [ "$FORCE_REINSTALL" -gt 0 ] && "$ACTIVE_PYTHON" -m pip --version >/dev/null 2>&1; then
+        printf 'Installing REFdeck directly with %s...\n' "$ACTIVE_PYTHON"
+        install_into_python "$ACTIVE_PYTHON" "$REPO_DIR" "--user" "$FORCE_REINSTALL" || true
+    fi
+
+    if ! (
+        export PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}"
+        package_importable "$ACTIVE_PYTHON"
+    ); then
+        printf 'Error: REFdeck could not be imported using %s.\n' "$ACTIVE_PYTHON" >&2
+        exit 1
+    fi
+fi
+
+link_venv_or_wrapper() {
+    cmd_name="$1"
+    module_name="$2"
+    extra_arg="${3:-}"
+    if [ "$USE_DIRECT" -eq 0 ] && [ -x "$VENV_DIR/bin/$cmd_name" ]; then
+        link_command "$VENV_DIR/bin/$cmd_name" "$BIN_DIR/$cmd_name"
+    else
+        write_direct_wrapper "$ACTIVE_PYTHON" "$REPO_DIR" "$module_name" "$BIN_DIR/$cmd_name" "$extra_arg"
+    fi
+}
+
+BIN_DIR="$(pick_bin_dir)"
+mkdir -p "$BIN_DIR"
+link_command "$REPO_DIR/rdinit" "$BIN_DIR/rdinit"
+link_venv_or_wrapper "refdeck" "refdeck.cli"
+link_venv_or_wrapper "rdrename" "refdeck.rename_cli"
+link_venv_or_wrapper "rdlist" "refdeck.extra_cli" "--rdcmd=rdlist"
+link_venv_or_wrapper "rdclean" "refdeck.extra_cli" "--rdcmd=rdclean"
+link_venv_or_wrapper "rdconfig" "refdeck.extra_cli" "--rdcmd=rdconfig"
+link_venv_or_wrapper "rdclip" "refdeck.extra_cli" "--rdcmd=rdclip"
+
+ensure_path_configured "$BIN_DIR"
+
+if [ "$INSTALL_ONLY" -eq 1 ]; then
+    printf 'REFdeck installed! Repo: %s\n' "$REPO_DIR"
+    printf 'Commands linked in %s: rdinit, refdeck, rdrename, rdlist, rdclean, rdconfig, rdclip\n' "$BIN_DIR"
+    exit 0
+fi
+
+CALLER_PWD="$(CDPATH= cd -P -- "$PWD" && pwd)"
+
+if [ "$PASSTHROUGH_VERSION" -eq 0 ] && [ "$FORCE_RUN" -eq 0 ] && [ "$CALLER_PWD" = "$REPO_DIR" ] && [ "$HAS_DIR_FLAG" -eq 0 ]; then
+    printf 'REFdeck is ready! (Repo: %s)\n' "$REPO_DIR"
+    printf 'Commands linked in %s: rdinit, refdeck, rdrename, rdlist, rdclean, rdconfig, rdclip\n' "$BIN_DIR"
+    printf "Run 'rdinit' or 'refdeck' inside any project directory to start uploading images, or run 'rdinit --run' here.\n"
+    exit 0
+fi
+
+if [ "$USE_DIRECT" -eq 0 ] && [ -x "$VENV_DIR/bin/refdeck" ]; then
+    if [ "$PASSTHROUGH_VERSION" -eq 0 ] && [ "$HAS_DIR_FLAG" -eq 0 ]; then
+        if [ "$#" -gt 0 ]; then
+            exec "$VENV_DIR/bin/refdeck" --directory "$PWD" "$@"
+        else
+            exec "$VENV_DIR/bin/refdeck" --directory "$PWD"
+        fi
+    fi
+    if [ "$#" -gt 0 ]; then
+        exec "$VENV_DIR/bin/refdeck" "$@"
+    else
+        exec "$VENV_DIR/bin/refdeck"
+    fi
+else
+    export PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}"
+    if [ "$PASSTHROUGH_VERSION" -eq 0 ] && [ "$HAS_DIR_FLAG" -eq 0 ]; then
+        if [ "$#" -gt 0 ]; then
+            exec "$ACTIVE_PYTHON" -m refdeck.cli --directory "$PWD" "$@"
+        else
+            exec "$ACTIVE_PYTHON" -m refdeck.cli --directory "$PWD"
+        fi
+    fi
+    if [ "$#" -gt 0 ]; then
+        exec "$ACTIVE_PYTHON" -m refdeck.cli "$@"
+    else
+        exec "$ACTIVE_PYTHON" -m refdeck.cli
+    fi
+fi

@@ -1,0 +1,47 @@
+[build-system]
+requires = ["flit_core>=3.4"]
+build-backend = "flit_core.buildapi"
+
+[project]
+name = "refdeck"
+version = "0.1.0"
+description = "Lightweight, secure, local-first CLI tool for uploading reference images into development projects."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [
+    { name = "REFdeck Contributors" },
+]
+keywords = ["cli", "images", "upload", "termux", "local-first", "developer-tools"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development",
+    "Topic :: Utilities",
+]
+dependencies = []
+
+[project.optional-dependencies]
+pillow = ["pillow>=10.0.0"]
+dev = ["pytest>=8.0.0"]
+
+[project.scripts]
+refdeck = "refdeck.cli:main"
+rdrename = "refdeck.rename_cli:main"
+rdlist = "refdeck.extra_cli:rdlist_main"
+rdclean = "refdeck.extra_cli:rdclean_main"
+rdconfig = "refdeck.extra_cli:rdconfig_main"
+rdclip = "refdeck.extra_cli:rdclip_main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
