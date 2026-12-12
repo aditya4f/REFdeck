@@ -9,6 +9,10 @@ __pycache__/
 build/
 develop-eggs/
 dist/
+*.whl
+*.tar.gz
+*.dist-info/
+pip-wheel-metadata/
 downloads/
 eggs/
 .eggs/
@@ -41,8 +45,10 @@ ENV/
 .cache
 nosetests.xml
 coverage.xml
+junit.xml
 *.cover
 *.py,cover
+*.lcov
 .hypothesis/
 htmlcov/
 .mypy_cache/
@@ -52,7 +58,7 @@ dmypy.json
 .pyre/
 .pytype/
 
-# Environment variables, logs, & temporary files
+# Environment variables, logs, keys, & temporary files
 .env
 .env.*
 *.log
@@ -61,6 +67,14 @@ dmypy.json
 *.swp
 *.swo
 *~
+*.orig
+*.rej
+*.pid
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
 
 # OS & editor files
 .DS_Store
@@ -72,11 +86,16 @@ Desktop.ini
 .idea/
 *.iml
 
-# REFdeck uploaded references & temp upload fragments
+# REFdeck uploaded references, runtime state, & temp fragments
 refds/
 .rdfs/
 rdfs/
+.refdeck/
 .refdeck_tmp_*
+.refdeck-commands.json
+.refdeck_test_config/
+.settings_tmp_*.json
+settings.json
 
 # Automated test suite (not needed at runtime by end users)
 tests/

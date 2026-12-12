@@ -45,10 +45,12 @@ from refdeck.storage import (
     StorageUnavailableError,
     ensure_gitignore,
 )
-from refdeck.uploader import UploadError, UploadProcessor
+from refdeck.uploader import UploadError, UploadItemError, UploadProcessor
 
 UploadCallback = Callable[[list[ReferenceFile]], Any]
+UploadErrorCallback = Callable[[list[UploadItemError]], Any]
 RenameCallback = Callable[[str, ReferenceFile], Any]
+DeleteCallback = Callable[[list[ReferenceFile]], Any]
 
 _ALLOWED_STATIC_ASSETS: dict[str, str] = {
     "style.css": "text/css; charset=utf-8",
@@ -95,14 +97,18 @@ class RefdeckHTTPServer(ThreadingHTTPServer):
         storage: StorageManager,
         uploader: UploadProcessor,
         on_upload: UploadCallback | None = None,
+        on_upload_error: UploadErrorCallback | None = None,
         on_rename: RenameCallback | None = None,
+        on_delete: DeleteCallback | None = None,
         prebound_socket: socket.socket | None = None,
     ) -> None:
         self.config = config
         self.storage = storage
         self.uploader = uploader
         self.on_upload = on_upload
+        self.on_upload_error = on_upload_error
         self.on_rename = on_rename
+        self.on_delete = on_delete
         self.allow_reuse_address = os.name == "posix"
 
         if prebound_socket is not None:
@@ -434,17 +440,21 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                     return
                 try:
                     refs = storage.list_references()
-                    deleted_count = 0
+                    deleted_refs: list[ReferenceFile] = []
                     for ref in refs:
-                        storage.delete_reference(ref.name)
-                        deleted_count += 1
+                        deleted_refs.append(storage.delete_reference(ref.name))
                 except StorageUnavailableError:
                     self._send_json(503, {"detail": "Storage directory unavailable."})
                     return
                 except StorageError:
                     self._send_json(500, {"detail": "Unable to clean references."})
                     return
-                self._send_json(200, {"deleted_count": deleted_count})
+                if deleted_refs and self.server.on_delete is not None:
+                    try:
+                        self.server.on_delete(deleted_refs)
+                    except Exception:
+                        pass
+                self._send_json(200, {"deleted_count": len(deleted_refs)})
                 return
 
             if path == "/api/references":
@@ -502,6 +512,11 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 except StorageError:
                     self._send_json(500, {"detail": "Unable to delete reference."})
                     return
+                if self.server.on_delete is not None:
+                    try:
+                        self.server.on_delete([deleted])
+                    except Exception:
+                        pass
                 self._send_json(200, {"deleted": _reference_to_dict(deleted)})
                 return
 
@@ -564,6 +579,13 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json(200, {"renamed": _reference_to_dict(renamed)})
 
+    def _notify_upload_errors(self, errors: list[UploadItemError]) -> None:
+        if errors and self.server.on_upload_error is not None:
+            try:
+                self.server.on_upload_error(errors)
+            except Exception:
+                pass
+
     def _handle_upload(self) -> None:
         config = self.server.config
         storage = self.server.storage
@@ -577,28 +599,25 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
             try:
                 content_length = int(raw_cl.strip())
             except ValueError:
-                self._send_json(
-                    400, {"detail": "Invalid Content-Length header."}, close_conn=True
-                )
+                msg = "Invalid Content-Length header."
+                self._notify_upload_errors([UploadItemError("request", msg, 400)])
+                self._send_json(400, {"detail": msg}, close_conn=True)
                 return
             if content_length < 0:
-                self._send_json(
-                    400, {"detail": "Invalid Content-Length header."}, close_conn=True
-                )
+                msg = "Invalid Content-Length header."
+                self._notify_upload_errors([UploadItemError("request", msg, 400)])
+                self._send_json(400, {"detail": msg}, close_conn=True)
                 return
             if content_length > config.max_request_bytes:
-                # Drain a small prefix (if already buffered) so clients read 413 cleanly instead of EPIPE.
                 drain_remaining = min(content_length, 256 * 1024)
                 while drain_remaining > 0:
                     chunk = self.rfile.read(min(65536, drain_remaining))
                     if not chunk:
                         break
                     drain_remaining -= len(chunk)
-                self._send_json(
-                    413,
-                    {"detail": "Upload payload exceeds request size limit."},
-                    close_conn=True,
-                )
+                msg = "Upload payload exceeds request size limit."
+                self._notify_upload_errors([UploadItemError("request", msg, 413)])
+                self._send_json(413, {"detail": msg}, close_conn=True)
                 return
 
         try:
@@ -613,33 +632,35 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 max_request_bytes=config.max_request_bytes,
             )
         except MultipartError as exc:
+            self._notify_upload_errors([UploadItemError("request", str(exc), exc.status_code)])
             self._send_json(exc.status_code, {"detail": str(exc)}, close_conn=True)
             return
         except StorageFullError:
-            self._send_json(
-                507,
-                {"detail": "Insufficient disk space during upload."},
-                close_conn=True,
-            )
+            msg = "Insufficient disk space during upload."
+            self._notify_upload_errors([UploadItemError("request", msg, 507)])
+            self._send_json(507, {"detail": msg}, close_conn=True)
             return
         except StorageUnavailableError:
-            self._send_json(
-                503,
-                {"detail": "Storage directory is currently unavailable."},
-                close_conn=True,
-            )
+            msg = "Storage directory is currently unavailable."
+            self._notify_upload_errors([UploadItemError("request", msg, 503)])
+            self._send_json(503, {"detail": msg}, close_conn=True)
             return
         except (TimeoutError, socket.timeout):
-            self._send_json(408, {"detail": "Upload request timed out."}, close_conn=True)
+            msg = "Upload request timed out."
+            self._notify_upload_errors([UploadItemError("request", msg, 408)])
+            self._send_json(408, {"detail": msg}, close_conn=True)
             return
 
         if not parts:
-            self._send_json(400, {"detail": "No image files provided."})
+            msg = "No image files provided."
+            self._notify_upload_errors([UploadItemError("request", msg, 400)])
+            self._send_json(400, {"detail": msg})
             return
 
         try:
             result = self.server.uploader.process_parsed_parts(parts)
         except UploadError as exc:
+            self._notify_upload_errors([UploadItemError("request", str(exc), exc.status_code)])
             self._send_json(exc.status_code, {"detail": str(exc)})
             return
 
@@ -649,6 +670,9 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
             except Exception:
                 # Terminal/clipboard reporting failure must never fail an upload.
                 pass
+
+        if result.errors:
+            self._notify_upload_errors(result.errors)
 
         uploaded_payload = [_reference_to_dict(ref) for ref in result.uploaded]
         errors_payload = [
@@ -686,7 +710,9 @@ def create_server(
     config: RefdeckConfig,
     storage: StorageManager | None = None,
     on_upload: UploadCallback | None = None,
+    on_upload_error: UploadErrorCallback | None = None,
     on_rename: RenameCallback | None = None,
+    on_delete: DeleteCallback | None = None,
     prebound_socket: socket.socket | None = None,
 ) -> RefdeckHTTPServer:
     """Create and configure a RefdeckHTTPServer bound exclusively to localhost."""
@@ -700,6 +726,8 @@ def create_server(
         storage=storage_manager,
         uploader=uploader,
         on_upload=on_upload,
+        on_upload_error=on_upload_error,
         on_rename=on_rename,
+        on_delete=on_delete,
         prebound_socket=prebound_socket,
     )

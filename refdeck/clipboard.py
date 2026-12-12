@@ -49,6 +49,8 @@ def _run_clipboard_command(
                 check=False,
             )
             err_raw = (proc.stderr or "").strip()
+    except subprocess.TimeoutExpired:
+        return ClipboardResult(success=False, backend=backend, error="timed out")
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         return ClipboardResult(success=False, backend=backend, error=str(exc))
 

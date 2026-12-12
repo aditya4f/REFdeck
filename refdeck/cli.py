@@ -1,4 +1,4 @@
-"""CLI entry point, server binding, browser launch, and terminal output."""
+"""CLI entry point, server binding, browser launch, and structured terminal UI."""
 
 from __future__ import annotations
 
@@ -24,8 +24,20 @@ from refdeck.storage import (
     ReferenceFile,
     StorageError,
     StorageManager,
+    StorageUnavailableError,
     ensure_gitignore,
 )
+from refdeck.term import (
+    TerminalStyle,
+    emit_lines,
+    format_bytes,
+    format_kv_line,
+    print_error,
+    print_status,
+    print_unexpected_error,
+    terminal_width,
+)
+from refdeck.uploader import UploadItemError
 
 
 def _valid_port(value: str) -> int:
@@ -51,26 +63,32 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     """Create the argument parser for `refdeck`."""
     parser = argparse.ArgumentParser(
         prog=prog or _configured_prog("serve", "refdeck"),
-        description="Upload reference images locally into your project's refds/ directory.",
+        description="Start a local upload server saving reference images into refds/.",
     )
     parser.add_argument(
         "-p",
         "--port",
         type=_valid_port,
         default=None,
-        help="Local port on 127.0.0.1 (default: random available port).",
+        help="Local port on 127.0.0.1 (default: automatic).",
     )
     parser.add_argument(
         "--no-browser",
         action="store_true",
-        help="Do not attempt to open the browser automatically.",
+        help="Do not open the upload URL in a browser automatically.",
     )
     parser.add_argument(
         "-d",
         "--directory",
         type=Path,
         default=None,
-        help="Project directory to store refds/ references (default: current directory).",
+        help="Target project directory (default: current working directory).",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Show detailed runtime limits and diagnostics on errors.",
     )
     parser.add_argument(
         "-V",
@@ -126,18 +144,43 @@ def open_browser_url(url: str) -> bool:
         return False
 
 
-def format_upload_notification(refs: list[ReferenceFile]) -> str:
-    """Format uploaded absolute paths for terminal display."""
-    lines = ["", "Uploaded successfully!", ""]
-    lines.extend(str(ref.path) for ref in refs)
+def format_upload_notification(
+    refs: list[ReferenceFile],
+    *,
+    style: TerminalStyle | None = None,
+) -> str:
+    """Format uploaded filenames and absolute paths concisely for the terminal."""
+    st = style or TerminalStyle(sys.stdout)
+    cols = terminal_width()
+    count = len(refs)
+    heading = st.green(f"Uploaded {count} image{'s' if count != 1 else ''}:")
+    lines = ["", heading]
+    for ref in refs:
+        size_label = format_bytes(ref.size_bytes)
+        path_str = str(ref.path)
+        meta = f"{ref.name} ({size_label})"
+        if len(meta) + len(path_str) + 6 <= cols:
+            lines.append(f"  {st.bold(ref.name)} {st.dim(f'({size_label})')}  {path_str}")
+        else:
+            lines.append(f"  {st.bold(ref.name)} {st.dim(f'({size_label})')}")
+            lines.append(f"    {path_str}")
     return "\n".join(lines)
 
 
 def _copy_paths_in_background(payload: str) -> None:
-    """Copy uploaded paths to clipboard asynchronously so stalled IPC never delays HTTP."""
+    """Copy uploaded paths to clipboard asynchronously and report outcome concisely."""
+
+    def _worker() -> None:
+        res = copy_text(payload)
+        st = TerminalStyle(sys.stdout)
+        if res.success:
+            emit_lines([f"  {st.dim('Clipboard')}   {st.green('copied')} {st.dim(f'({res.backend})')}"])
+        else:
+            reason = (res.error or "unavailable").strip()
+            emit_lines([f"  {st.dim('Clipboard')}   {st.dim(f'skipped ({reason})')}"])
+
     thread = threading.Thread(
-        target=copy_text,
-        args=(payload,),
+        target=_worker,
         daemon=True,
         name="refdeck-clipboard",
     )
@@ -145,18 +188,47 @@ def _copy_paths_in_background(payload: str) -> None:
 
 
 def _handle_uploaded_files(refs: list[ReferenceFile]) -> None:
-    """Print saved absolute paths immediately and copy them to clipboard if enabled."""
-    print(format_upload_notification(refs), flush=True)
+    """Print saved filenames/paths and copy them to clipboard when enabled."""
+    style = TerminalStyle(sys.stdout)
+    emit_lines([format_upload_notification(refs, style=style)])
     if bool(load_user_settings().get("auto_clipboard", True)):
         clipboard_payload = "\n".join(str(ref.path) for ref in refs)
         _copy_paths_in_background(clipboard_payload)
 
 
+def _handle_upload_errors(errors: list[UploadItemError]) -> None:
+    """Report failed or rejected uploads concisely to stderr without stack traces."""
+    style = TerminalStyle(sys.stderr)
+    count = len(errors)
+    lines = ["", style.red(f"Upload failed ({count} item{'s' if count != 1 else ''}):")]
+    for err in errors:
+        lines.append(f"  {style.bold(err.original_name)}  {err.error}")
+    emit_lines(lines, stream=sys.stderr)
+
+
 def _handle_renamed_file(old_name: str, ref: ReferenceFile) -> None:
-    """Print the new absolute path immediately after a web UI rename."""
-    print(f"\nRenamed {old_name} -> {ref.path}", flush=True)
+    """Print the new filename/path after a rename and sync clipboard when enabled."""
+    style = TerminalStyle(sys.stdout)
+    size_label = format_bytes(ref.size_bytes)
+    lines = [
+        "",
+        style.green("Renamed reference:"),
+        f"  {style.dim(old_name)} -> {style.bold(ref.name)} {style.dim(f'({size_label})')}",
+        f"  {ref.path}",
+    ]
+    emit_lines(lines)
     if bool(load_user_settings().get("auto_clipboard", True)):
         _copy_paths_in_background(str(ref.path))
+
+
+def _handle_deleted_files(refs: list[ReferenceFile]) -> None:
+    """Print concise terminal feedback when references are deleted via web UI."""
+    style = TerminalStyle(sys.stdout)
+    count = len(refs)
+    lines = ["", style.yellow(f"Deleted {count} reference{'s' if count != 1 else ''}:")]
+    for ref in refs:
+        lines.append(f"  {style.bold(ref.name)}  {style.dim(str(ref.path))}")
+    emit_lines(lines)
 
 
 def serve_until_interrupted(server: RefdeckHTTPServer) -> None:
@@ -206,16 +278,68 @@ def serve_until_interrupted(server: RefdeckHTTPServer) -> None:
         server.server_close()
 
 
-def run_cli(argv: list[str] | None = None) -> int:
-    """Execute REFdeck CLI and return exit code."""
-    parser = build_parser()
-    args = parser.parse_args(argv)
+def _render_startup_summary(
+    *,
+    storage: StorageManager,
+    base_url: str,
+    upload_url: str,
+    browser_note: str,
+    verbose: bool,
+    settings: dict[str, object],
+) -> list[str]:
+    """Build clean, width-aware startup lines following git/uv visual hierarchy."""
+    style = TerminalStyle(sys.stdout)
+    lines = [style.bold(f"REFdeck v{__version__}"), ""]
+    lines.extend(format_kv_line("Project", str(storage.project_dir), style=style, label_width=10))
+    lines.extend(format_kv_line("Storage", f"{storage.storage_dir}/", style=style, label_width=10))
+    lines.extend(format_kv_line("Server", base_url, style=style, label_width=10))
+    lines.extend(format_kv_line("Status", "running", style=style, label_width=10, value_tone="green"))
+    lines.append("")
+    lines.append(f"  {style.bold('Upload URL:')}")
+    lines.append(f"    {style.cyan(upload_url)}")
+    lines.append("")
+    lines.extend(format_kv_line("Browser", browser_note, style=style, label_width=10, value_tone="dim"))
+    if verbose:
+        max_mb = settings.get("max_file_size_mb", 15)
+        max_files = settings.get("max_files_per_request", 20)
+        rename_mode = "ON" if settings.get("rename_enabled", True) else "OFF"
+        clip_mode = "ON" if settings.get("auto_clipboard", True) else "OFF"
+        lines.extend(
+            format_kv_line(
+                "Limits",
+                f"{max_mb} MB max, {max_files} files/batch, rename {rename_mode}, clipboard {clip_mode}",
+                style=style,
+                label_width=10,
+                value_tone="dim",
+            )
+        )
+    lines.append("")
+    lines.append(style.dim("Press Ctrl+C to stop."))
+    return lines
+
+
+def _run_cli_impl(args: argparse.Namespace) -> int:
     target_dir = args.directory if args.directory is not None else Path.cwd()
 
     try:
+        load_commands_config()
+    except CommandConfigError as exc:
+        print_error(
+            str(exc),
+            hint="fix commands.toml or run 'rdconfig commands' to inspect command configuration",
+        )
+        return 1
+
+    try:
         storage = StorageManager(project_dir=target_dir)
+    except StorageUnavailableError as exc:
+        print_error(
+            str(exc),
+            hint="verify folder exists and is writable, or choose another path with --directory",
+        )
+        return 1
     except StorageError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print_error(str(exc), hint="check project directory state and permissions")
         return 1
 
     settings = load_user_settings()
@@ -229,20 +353,19 @@ def run_cli(argv: list[str] | None = None) -> int:
         sock = bind_local_socket(port=args.port, host=DEFAULT_HOST)
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE and args.port is not None:
-            print(
-                f"Error: Port {args.port} is already in use on {DEFAULT_HOST}. "
-                "Choose another port with --port or omit --port to pick an available port.",
-                file=sys.stderr,
+            print_error(
+                f"port {args.port} is already in use on {DEFAULT_HOST}",
+                hint="pick another port with --port <PORT> or omit --port for automatic selection",
             )
         elif exc.errno == errno.EACCES and args.port is not None:
-            print(
-                f"Error: Permission denied binding to port {args.port} on {DEFAULT_HOST}.",
-                file=sys.stderr,
+            print_error(
+                f"permission denied binding port {args.port} on {DEFAULT_HOST}",
+                hint="choose an unprivileged port >= 1024 with --port <PORT>",
             )
         else:
-            print(
-                f"Error: Unable to bind local server socket on {DEFAULT_HOST}: {exc}",
-                file=sys.stderr,
+            print_error(
+                f"unable to bind local server on {DEFAULT_HOST}: {exc}",
+                hint="check local loopback networking or specify a different --port",
             )
         return 1
 
@@ -260,38 +383,47 @@ def run_cli(argv: list[str] | None = None) -> int:
             config=config,
             storage=storage,
             on_upload=_handle_uploaded_files,
+            on_upload_error=_handle_upload_errors,
             on_rename=_handle_renamed_file,
+            on_delete=_handle_deleted_files,
             prebound_socket=sock,
         )
 
         base_url = f"http://{DEFAULT_HOST}:{actual_port}"
         upload_url = f"{base_url}/?token={token}"
 
-        print(f"REFdeck v{__version__}")
-        print("")
-        print(f"Project: {storage.project_dir}")
-        print(f"Storage: {storage.storage_dir}/")
-        if gi_result is not None and gi_result.warning:
-            print(f"Warning: {gi_result.warning}", file=sys.stderr)
-        print("")
-        print(f"Server: {base_url}")
-        print(f"Upload URL: {upload_url}")
-        print("")
-        print("Upload page ready!")
-
         should_open_browser = (not args.no_browser) and bool(
             settings.get("open_browser_default", True)
         )
+        browser_note = "disabled (--no-browser)" if args.no_browser else "disabled (config OFF)"
+        browser_failed = False
         if should_open_browser:
-            opened = open_browser_url(upload_url)
-            if not opened:
-                print(
-                    "Could not open browser automatically. "
-                    "Open the Upload URL above manually."
-                )
+            if open_browser_url(upload_url):
+                browser_note = "opened automatically"
+            else:
+                browser_note = "manual launch needed"
+                browser_failed = True
 
-        print("")
-        print("Press Ctrl+C to stop REFdeck.", flush=True)
+        emit_lines(
+            _render_startup_summary(
+                storage=storage,
+                base_url=base_url,
+                upload_url=upload_url,
+                browser_note=browser_note,
+                verbose=bool(args.verbose),
+                settings=settings,
+            )
+        )
+
+        if gi_result is not None and gi_result.warning:
+            print_status("warn", gi_result.warning)
+        if browser_failed:
+            print_status(
+                "warn",
+                "could not open browser automatically",
+                hint="open the Upload URL above in your browser",
+                stream=sys.stdout,
+            )
 
         serve_until_interrupted(server)
     finally:
@@ -301,8 +433,20 @@ def run_cli(argv: list[str] | None = None) -> int:
             except OSError:
                 pass
         storage.cleanup_temp_files()
-        print("\nREFdeck stopped.", flush=True)
+        st = TerminalStyle(sys.stdout)
+        emit_lines(["", st.dim("REFdeck stopped.")])
     return 0
+
+
+def run_cli(argv: list[str] | None = None) -> int:
+    """Execute REFdeck CLI with safe top-level error reporting."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return _run_cli_impl(args)
+    except Exception as exc:
+        print_unexpected_error(exc, verbose=bool(getattr(args, "verbose", False)))
+        return 1
 
 
 def main(argv: list[str] | None = None) -> int:

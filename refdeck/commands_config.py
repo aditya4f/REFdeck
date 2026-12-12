@@ -639,7 +639,7 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     cfg = load_commands_config()
                 except CommandConfigError as exc:
-                    print(f"Error: {exc}", file=sys.stderr)
+                    print(f"error: {exc}", file=sys.stderr)
                     return 1
                 names = [n for group in cfg.all_names_by_action().values() for n in group]
                 print(", ".join(names))
@@ -651,16 +651,16 @@ def main(argv: list[str] | None = None) -> int:
             cfg = load_commands_config()
             bin_dir, written = install_command_shims(target, cfg, repo_dir=repo_dir)
         except CommandConfigError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(f"error: {exc}", file=sys.stderr)
             return 1
         names = ", ".join(p.name for p in written)
-        print(f"Installed {len(written)} REFdeck command(s) in {bin_dir}: {names}")
+        print(f"ok: installed {len(written)} REFdeck command(s) in {bin_dir}: {names}")
         return 0
     if args and args[0] == "list-names":
         try:
             cfg = load_commands_config()
         except CommandConfigError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(f"error: {exc}", file=sys.stderr)
             return 1
         names = [n for group in cfg.all_names_by_action().values() for n in group]
         print(", ".join(names))

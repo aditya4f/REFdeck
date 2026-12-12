@@ -385,17 +385,21 @@ fi
 ensure_path_configured "$BIN_DIR"
 
 if [ "$INSTALL_ONLY" -eq 1 ]; then
-    printf 'REFdeck installed! Repo: %s\n' "$REPO_DIR"
-    printf 'Commands linked in %s: rdinit, %s\n' "$BIN_DIR" "$CMD_LIST"
+    printf 'ok: REFdeck installed\n\n'
+    printf '  Repo      %s\n' "$REPO_DIR"
+    printf '  Bin dir   %s\n' "$BIN_DIR"
+    printf '  Commands  rdinit, %s\n' "$CMD_LIST"
     exit 0
 fi
 
 CALLER_PWD="$(CDPATH= cd -P -- "$PWD" && pwd)"
 
 if [ "$PASSTHROUGH_VERSION" -eq 0 ] && [ "$FORCE_RUN" -eq 0 ] && [ "$CALLER_PWD" = "$REPO_DIR" ] && [ "$HAS_DIR_FLAG" -eq 0 ]; then
-    printf 'REFdeck is ready! (Repo: %s)\n' "$REPO_DIR"
-    printf 'Commands linked in %s: rdinit, %s\n' "$BIN_DIR" "$CMD_LIST"
-    printf "Run 'rdinit' or your configured serve command inside any project directory to start uploading images, or run 'rdinit --run' here.\n"
+    printf 'REFdeck is ready!\n\n'
+    printf '  Repo      %s\n' "$REPO_DIR"
+    printf '  Bin dir   %s\n' "$BIN_DIR"
+    printf '  Commands  rdinit, %s\n\n' "$CMD_LIST"
+    printf "hint: run 'rdinit' or 'refdeck' inside any project directory, or 'rdinit --run' here\n"
     exit 0
 fi
 

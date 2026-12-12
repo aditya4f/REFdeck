@@ -176,12 +176,14 @@ my-project/
 
 | Default Command | Purpose |
 | --- | --- |
-| `refdeck` | Start local upload server in current project (`-p/--port`, `-d/--directory`, `--no-browser`, `-V/--version`) |
-| `rdrename [ON\|OFF]` | Toggle smart filename preservation (`ON` keeps meaningful names like `desktop_ui.png`; `OFF` preserves all sanitized names) |
-| `rdlist [--paths] [--json]` | List saved images inside `refds/` (`--paths` outputs raw absolute paths) |
-| `rdclip [FILENAMES...] [--all]` | Copy newest, named, or all `refds/` paths to the system clipboard |
-| `rdclean [FILENAMES...] [-a] [-y]` | Safely delete named or all REFdeck-managed files inside `refds/` |
-| `rdconfig [show\|set\|reset\|commands]` | View or update persistent settings (`max_file_size_mb`, `auto_clipboard`, etc.) and CLI command names |
+| `refdeck` | Start local upload server in current project (`-p/--port`, `-d/--directory`, `--no-browser`, `-v/--verbose`, `-V/--version`) |
+| `rdrename [ON\|OFF]` | Toggle smart filename preservation (`ON` keeps meaningful names like `desktop_ui.png`; `OFF` preserves all sanitized names; `-v/--verbose`) |
+| `rdlist [--paths] [--json]` | List saved images inside `refds/` (`--paths` outputs raw absolute paths; `-v/--verbose`) |
+| `rdclip [FILENAMES...] [--all]` | Copy newest, named, or all `refds/` paths to the system clipboard (`-v/--verbose`) |
+| `rdclean [FILENAMES...] [-a] [-y]` | Safely delete named or all REFdeck-managed files inside `refds/` (`-v/--verbose`) |
+| `rdconfig [show\|set\|reset\|commands]` | View or update persistent settings (`max_file_size_mb`, `auto_clipboard`, etc.) and CLI command names (`-v/--verbose`) |
+
+All commands respect `NO_COLOR` / `TERM=dumb`, adapt layout cleanly for narrow mobile terminals, and hide stack traces unless `-v` / `--verbose` is passed.
 
 ### Uploading & Renaming Images
 
@@ -323,6 +325,7 @@ REFdeck/
     ├── security.py
     ├── server.py
     ├── storage.py
+    ├── term.py
     ├── uploader.py
     └── web/
         ├── app.js

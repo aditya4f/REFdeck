@@ -1,4 +1,4 @@
-"""CLI command `rdrename` for toggling REFdeck smart filename renaming ON or OFF."""
+"""CLI command for toggling REFdeck smart filename renaming ON or OFF."""
 
 from __future__ import annotations
 
@@ -7,7 +7,14 @@ import sys
 
 from refdeck import __version__
 from refdeck.commands_config import CommandConfigError, load_commands_config
-from refdeck.config import get_rename_enabled, set_rename_enabled
+from refdeck.config import get_rename_enabled, get_settings_path, set_rename_enabled
+from refdeck.term import (
+    TerminalStyle,
+    emit_lines,
+    print_error,
+    print_status,
+    print_unexpected_error,
+)
 
 
 def _configured_prog() -> str:
@@ -30,6 +37,12 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         help="Set rename mode to ON or OFF (omit to inspect current setting).",
     )
     parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Show configuration path and detailed errors.",
+    )
+    parser.add_argument(
         "-V",
         "--version",
         action="version",
@@ -38,38 +51,69 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     return parser
 
 
+def _run_rdrename_impl(args: argparse.Namespace, cmd_name: str) -> int:
+    mode = args.mode
+    style = TerminalStyle(sys.stdout)
+
+    if mode is None or mode.strip().lower() == "status":
+        enabled = get_rename_enabled()
+        state_badge = style.green("ON") if enabled else style.yellow("OFF")
+        opposite = "OFF" if enabled else "ON"
+        lines = [
+            f"{style.bold('REFdeck rename mode')}: {state_badge}",
+            "",
+        ]
+        if enabled:
+            lines.append("  Meaningful filenames (for example desktop_ui.png) are preserved.")
+            lines.append("  Generic or random filenames become refN.ext.")
+        else:
+            lines.append("  All sanitized original filenames are preserved.")
+        if args.verbose:
+            lines.append("")
+            lines.append(f"  {style.dim('Settings')}  {get_settings_path()}")
+        lines.append("")
+        lines.append(f"{style.dim('hint:')} run '{cmd_name} {opposite}' to switch")
+        emit_lines(lines)
+        return 0
+
+    normalized = mode.strip().upper()
+    if normalized == "ON":
+        settings_path = set_rename_enabled(True)
+        hint = f"settings saved to {settings_path}" if args.verbose else None
+        print_status(
+            "ok",
+            "smart rename set to ON (generic filenames -> refN.ext; meaningful names kept)",
+            hint=hint,
+        )
+        return 0
+
+    if normalized == "OFF":
+        settings_path = set_rename_enabled(False)
+        hint = f"settings saved to {settings_path}" if args.verbose else None
+        print_status(
+            "ok",
+            "smart rename set to OFF (all sanitized filenames kept)",
+            hint=hint,
+        )
+        return 0
+
+    print_error(
+        f"invalid value '{mode}'",
+        hint=f"expected '{cmd_name} ON', '{cmd_name} OFF', or '{cmd_name}' to check status",
+    )
+    return 1
+
+
 def run_rdrename(argv: list[str] | None = None) -> int:
     """Execute `rdrename` CLI and return exit code."""
     cmd_name = _configured_prog()
     parser = build_parser(prog=cmd_name)
     args = parser.parse_args(argv)
-    mode = args.mode
-
-    if mode is None or mode.strip().lower() == "status":
-        current = "ON" if get_rename_enabled() else "OFF"
-        print(f"REFdeck rename is currently {current}.")
-        print(f"Usage: {cmd_name} ON | OFF")
-        return 0
-
-    normalized = mode.strip().upper()
-    if normalized == "ON":
-        set_rename_enabled(True)
-        print(
-            "REFdeck rename: ON "
-            "(random/generic filenames become refN.ext; meaningful names are preserved)"
-        )
-        return 0
-
-    if normalized == "OFF":
-        set_rename_enabled(False)
-        print("REFdeck rename: OFF (all uploaded filenames are preserved)")
-        return 0
-
-    print(
-        f"Error: Invalid value '{mode}'. Expected 'ON' or 'OFF'.",
-        file=sys.stderr,
-    )
-    return 1
+    try:
+        return _run_rdrename_impl(args, cmd_name)
+    except Exception as exc:
+        print_unexpected_error(exc, verbose=bool(getattr(args, "verbose", False)))
+        return 1
 
 
 def main(argv: list[str] | None = None) -> int:
