@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 from pathlib import PurePosixPath, PureWindowsPath
 import re
@@ -26,7 +25,7 @@ SECURITY_HEADERS: dict[str, str] = {
         "script-src 'self'; "
         "style-src 'self'; "
         "connect-src 'self'; "
-        "img-src 'self'; "
+        "img-src 'self' blob:; "
         "base-uri 'none'; "
         "form-action 'self'; "
         "frame-ancestors 'none'"
@@ -39,11 +38,6 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f<>\"'`]")
 def generate_session_token() -> str:
     """Generate a high-entropy URL-safe session token."""
     return secrets.token_urlsafe(32)
-
-
-def token_fingerprint(token: str) -> str:
-    """Return a short non-reversible SHA-256 prefix for safe diagnostics."""
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
 
 
 def verify_session_token(candidate: str | None, expected: str) -> bool:

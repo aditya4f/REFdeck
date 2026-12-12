@@ -27,21 +27,34 @@ MAX_FILES_PER_REQUEST = 50
 
 DEFAULT_MAX_IMAGE_WIDTH = 16384
 DEFAULT_MAX_IMAGE_HEIGHT = 16384
-DEFAULT_MAX_IMAGE_PIXELS = 40_000_000  # 40 MP to prevent decompression bombs
+DEFAULT_MAX_IMAGE_PIXELS = 90_000_000  # 90 MP supports 48-64 MP photos while blocking bombs
 DEFAULT_MAX_CONCURRENT_UPLOADS = 4
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 60
+DEFAULT_MAX_ZIP_ENTRIES = 25
+DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+DEFAULT_MAX_SVG_SIZE_BYTES = 2 * 1024 * 1024
+DEFAULT_MAX_TEXT_PREVIEW_BYTES = 256 * 1024
+DEFAULT_TEMP_ABANDONED_AGE_SECONDS = 3600
 UPLOAD_READ_CHUNK_SIZE = 64 * 1024  # 64 KB streaming chunks
 MULTIPART_OVERHEAD_BYTES = 2 * 1024 * 1024  # 2 MB margin for multipart headers
 
 TEMP_FILE_PREFIX = ".refdeck_tmp_"
 
-# Canonical extensions and MIME types mapped from validated binary image format.
+SUPPORTED_EXTENSIONS_GROUP = r"(?:png|jpg|webp|gif|bmp|svg|pdf|txt|md)"
+GROUP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")
+STORAGE_DIR_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
+
+# Canonical extensions and MIME types mapped from validated binary/structural format.
 FORMAT_TO_EXTENSION: dict[str, str] = {
     "PNG": ".png",
     "JPEG": ".jpg",
     "WEBP": ".webp",
     "GIF": ".gif",
     "BMP": ".bmp",
+    "SVG": ".svg",
+    "PDF": ".pdf",
+    "TXT": ".txt",
+    "MD": ".md",
 }
 
 FORMAT_TO_MIME: dict[str, str] = {
@@ -50,17 +63,28 @@ FORMAT_TO_MIME: dict[str, str] = {
     "WEBP": "image/webp",
     "GIF": "image/gif",
     "BMP": "image/bmp",
+    "SVG": "image/svg+xml",
+    "PDF": "application/pdf",
+    "TXT": "text/plain; charset=utf-8",
+    "MD": "text/markdown; charset=utf-8",
 }
 
-ACCEPT_MIME_TYPES = ",".join(FORMAT_TO_MIME.values())
+PREVIEWABLE_IMAGE_FORMATS = frozenset({"PNG", "JPEG", "WEBP", "GIF", "BMP", "SVG"})
+TEXT_DOCUMENT_FORMATS = frozenset({"TXT", "MD"})
 
-# Strictly match REFdeck sequential filenames (ref1.png, ref2.jpg, ...).
+ACCEPT_MIME_TYPES = (
+    "image/png,image/jpeg,image/webp,image/gif,image/bmp,"
+    "image/svg+xml,application/pdf,text/plain,text/markdown,"
+    "application/zip,.svg,.pdf,.txt,.md,.zip"
+)
+
+# Strictly match REFdeck sequential filenames (ref1.png, ref2.pdf, ...).
 REFERENCE_FILENAME_RE = re.compile(
-    r"^ref([1-9][0-9]*)\.(png|jpg|webp|gif|bmp)$"
+    rf"^ref([1-9][0-9]*)\.{SUPPORTED_EXTENSIONS_GROUP}$"
 )
 # Strictly match all REFdeck-managed filenames (sequential or safe preserved names).
 MANAGED_FILENAME_RE = re.compile(
-    r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}\.(png|jpg|webp|gif|bmp)$"
+    rf"^[A-Za-z0-9][A-Za-z0-9_-]{{0,99}}\.{SUPPORTED_EXTENSIONS_GROUP}$"
 )
 OCCUPIED_INDEX_RE = re.compile(r"^ref([1-9][0-9]*)\.")
 
@@ -69,6 +93,8 @@ DEFAULT_USER_SETTINGS: dict[str, Any] = {
     "auto_clipboard": True,
     "auto_gitignore": True,
     "open_browser_default": True,
+    "detect_duplicates": False,
+    "storage_dir": STORAGE_DIR_NAME,
     "max_file_size_mb": DEFAULT_MAX_FILE_SIZE_MB,
     "max_files_per_request": DEFAULT_MAX_FILES_PER_REQUEST,
 }
@@ -97,6 +123,25 @@ def get_settings_path() -> Path:
     return get_user_config_dir() / "settings.json"
 
 
+def validate_storage_dir_name(raw_name: str) -> str:
+    """Validate a safe configurable storage folder name inside project_dir."""
+    if not isinstance(raw_name, str):
+        raise ValueError("storage_dir must be a string.")
+    cleaned = raw_name.strip()
+    if (
+        not cleaned
+        or cleaned in (".", "..", ".git")
+        or "/" in cleaned
+        or "\\" in cleaned
+        or "\x00" in cleaned
+        or STORAGE_DIR_NAME_RE.fullmatch(cleaned) is None
+    ):
+        raise ValueError(
+            "storage_dir must be a simple folder name (letters, digits, '.', '_', '-') and cannot be '.', '..' or '.git'."
+        )
+    return cleaned
+
+
 def _normalize_settings(raw: dict[str, Any]) -> dict[str, Any]:
     """Sanitize persisted settings dictionary against safe bounds and types."""
     settings = dict(DEFAULT_USER_SETTINGS)
@@ -106,10 +151,18 @@ def _normalize_settings(raw: dict[str, Any]) -> dict[str, Any]:
         "auto_clipboard",
         "auto_gitignore",
         "open_browser_default",
+        "detect_duplicates",
     ):
         val = raw.get(bool_key)
         if isinstance(val, bool):
             settings[bool_key] = val
+
+    storage_val = raw.get("storage_dir")
+    if isinstance(storage_val, str):
+        try:
+            settings["storage_dir"] = validate_storage_dir_name(storage_val)
+        except ValueError:
+            pass
 
     max_mb = raw.get("max_file_size_mb")
     if isinstance(max_mb, int) and not isinstance(max_mb, bool):
@@ -150,10 +203,13 @@ def save_user_settings(updates: dict[str, Any]) -> dict[str, Any]:
             "auto_clipboard",
             "auto_gitignore",
             "open_browser_default",
+            "detect_duplicates",
         ):
             if not isinstance(val, bool):
                 raise ValueError(f"Setting '{key}' must be a boolean.")
             merged[key] = val
+        elif key == "storage_dir":
+            merged[key] = validate_storage_dir_name(val)
         elif key == "max_file_size_mb":
             if not isinstance(val, int) or isinstance(val, bool):
                 raise ValueError("max_file_size_mb must be an integer.")
@@ -211,7 +267,11 @@ class RefdeckConfig:
     max_image_pixels: int = DEFAULT_MAX_IMAGE_PIXELS
     max_concurrent_uploads: int = DEFAULT_MAX_CONCURRENT_UPLOADS
     request_timeout_seconds: int = DEFAULT_REQUEST_TIMEOUT_SECONDS
+    max_zip_entries: int = DEFAULT_MAX_ZIP_ENTRIES
+    max_zip_uncompressed_bytes: int = DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES
+    max_svg_size_bytes: int = DEFAULT_MAX_SVG_SIZE_BYTES
     rename_enabled: bool | None = None
+    detect_duplicates: bool | None = None
     allowed_formats: frozenset[str] = field(
         default_factory=lambda: frozenset(FORMAT_TO_EXTENSION.keys())
     )

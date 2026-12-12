@@ -1,11 +1,13 @@
-"""Additional REFdeck utility commands: rdlist, rdclean, rdconfig, and rdclip."""
+"""Shared CLI utility handlers for list, clean, config, and clip."""
 
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
+import time
 from typing import Any
 
 from refdeck import __version__
@@ -20,13 +22,21 @@ from refdeck.commands_config import (
 )
 from refdeck.config import (
     DEFAULT_USER_SETTINGS,
+    PREVIEWABLE_IMAGE_FORMATS,
     STORAGE_DIR_NAME,
     get_settings_path,
     load_user_settings,
     reset_user_settings,
     save_user_settings,
+    validate_storage_dir_name,
 )
-from refdeck.storage import StorageError, StorageManager, StorageUnavailableError
+from refdeck.storage import (
+    ReferenceFile,
+    StorageError,
+    StorageManager,
+    StorageUnavailableError,
+    validate_group_name,
+)
 from refdeck.term import (
     TerminalStyle,
     emit_lines,
@@ -36,6 +46,15 @@ from refdeck.term import (
     print_unexpected_error,
     terminal_width,
 )
+
+_DURATION_RE = re.compile(r"^([1-9][0-9]*)\s*([smhdw])$", re.IGNORECASE)
+_DURATION_MULTIPLIERS = {
+    "s": 1,
+    "m": 60,
+    "h": 3600,
+    "d": 86400,
+    "w": 604800,
+}
 
 
 def _configured_prog(action: str, fallback: str) -> str:
@@ -55,21 +74,56 @@ def _parse_bool_str(raw: str) -> bool:
     raise ValueError(f"invalid boolean '{raw}' (use ON or OFF)")
 
 
-def _open_existing_storage(directory: Path | None) -> StorageManager | None:
-    """Open StorageManager only if `refds/` already exists in directory."""
+def parse_duration_seconds(raw: str) -> int:
+    """Parse human durations like '30m', '24h', '7d', '2w' into positive seconds."""
+    match = _DURATION_RE.fullmatch(raw.strip())
+    if match is None:
+        raise ValueError(
+            f"invalid duration '{raw}' (examples: 30m, 24h, 7d, 2w)"
+        )
+    amount = int(match.group(1))
+    unit = match.group(2).lower()
+    return amount * _DURATION_MULTIPLIERS[unit]
+
+
+def resolve_storage_name(override: str | None = None) -> str:
+    """Return validated storage directory name from CLI override or user settings."""
+    if override is not None:
+        return validate_storage_dir_name(override)
+    return str(load_user_settings().get("storage_dir", STORAGE_DIR_NAME))
+
+
+def _open_existing_storage(
+    directory: Path | None,
+    storage_name: str | None = None,
+) -> StorageManager | None:
+    """Open StorageManager only if storage directory already exists in directory."""
+    resolved_name = resolve_storage_name(storage_name)
     target = (directory if directory is not None else Path.cwd()).resolve()
-    storage_path = target / STORAGE_DIR_NAME
+    storage_path = target / resolved_name
     if not storage_path.exists() and not storage_path.is_symlink():
         return None
-    return StorageManager(project_dir=target)
+    return StorageManager(project_dir=target, storage_dir_name=resolved_name)
+
+
+def format_reference_copy_value(ref: ReferenceFile, fmt_mode: str = "abs") -> str:
+    """Format a reference path as absolute, project-relative, or Markdown snippet."""
+    if fmt_mode == "rel":
+        return ref.relative_path
+    if fmt_mode == "md":
+        stem = Path(ref.name).stem
+        if ref.fmt in PREVIEWABLE_IMAGE_FORMATS:
+            return f"![{stem}]({ref.relative_path})"
+        return f"[{ref.name}]({ref.relative_path})"
+    return str(ref.path)
 
 
 def run_rdlist(argv: list[str] | None = None) -> int:
-    """List uploaded references inside the project's `refds/` folder."""
+    """List saved references inside the project's storage directory."""
     prog_name = _configured_prog("list", "rdlist")
     parser = argparse.ArgumentParser(
         prog=prog_name,
-        description=f"List uploaded reference images in {STORAGE_DIR_NAME}/.",
+        description="List stored references in the project's REFdeck storage directory.",
     )
     parser.add_argument(
         "-d",
@@ -79,9 +133,43 @@ def run_rdlist(argv: list[str] | None = None) -> int:
         help="Project directory (default: current directory).",
     )
     parser.add_argument(
+        "-s",
+        "--storage",
+        default=None,
+        help="Storage directory name override (default: configured setting).",
+    )
+    parser.add_argument(
+        "-g",
+        "--group",
+        default=None,
+        help="Filter by logical reference group name (use 'default' for root folder).",
+    )
+    parser.add_argument(
+        "-q",
+        "--search",
+        default="",
+        help="Filter references matching substring in name, group, or format.",
+    )
+    parser.add_argument(
+        "--sort",
+        default="default",
+        choices=("default", "newest", "oldest", "name"),
+        help="Sort order (default, newest, oldest, name).",
+    )
+    parser.add_argument(
         "--paths",
         action="store_true",
         help="Print only absolute file paths, one per line.",
+    )
+    parser.add_argument(
+        "--relative",
+        action="store_true",
+        help="Print only project-relative paths, one per line.",
+    )
+    parser.add_argument(
+        "--markdown",
+        action="store_true",
+        help="Print only Markdown reference links, one per line.",
     )
     parser.add_argument(
         "--json",
@@ -92,7 +180,7 @@ def run_rdlist(argv: list[str] | None = None) -> int:
         "-v",
         "--verbose",
         action="store_true",
-        help="Show extra directory details and diagnostics on errors.",
+        help="Show extra storage details and full diagnostics on errors.",
     )
     parser.add_argument(
         "-V",
@@ -103,8 +191,20 @@ def run_rdlist(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        storage = _open_existing_storage(args.directory)
-        refs = storage.list_references() if storage is not None else []
+        storage_name = resolve_storage_name(args.storage)
+        storage = _open_existing_storage(args.directory, storage_name)
+        refs = (
+            storage.list_references(
+                group=args.group,
+                query=args.search,
+                sort_by=args.sort,
+            )
+            if storage is not None
+            else []
+        )
+    except ValueError as exc:
+        print_error(str(exc))
+        return 1
     except StorageUnavailableError as exc:
         print_error(str(exc), hint="verify directory exists and check permissions")
         return 1
@@ -119,8 +219,12 @@ def run_rdlist(argv: list[str] | None = None) -> int:
         payload = [
             {
                 "name": ref.name,
+                "ref_key": ref.ref_key,
+                "group": ref.group,
+                "format": ref.fmt,
                 "relative_path": ref.relative_path,
                 "path": str(ref.path),
+                "markdown": format_reference_copy_value(ref, "md"),
                 "size_bytes": ref.size_bytes,
                 "modified_at": ref.modified_at,
             }
@@ -129,17 +233,18 @@ def run_rdlist(argv: list[str] | None = None) -> int:
         print(json.dumps(payload, indent=2))
         return 0
 
-    if args.paths:
+    if args.paths or args.relative or args.markdown:
+        mode = "md" if args.markdown else ("rel" if args.relative else "abs")
         for ref in refs:
-            print(str(ref.path))
+            print(format_reference_copy_value(ref, mode))
         return 0
 
     style = TerminalStyle(sys.stdout)
     if not refs:
-        lines = [f"No references found in {STORAGE_DIR_NAME}/."]
+        lines = [f"No references found in {storage_name}/."]
         if args.verbose:
             serve_cmd = _configured_prog("serve", "refdeck")
-            lines.append(f"{style.dim('hint:')} run '{serve_cmd}' inside your project to upload images")
+            lines.append(f"{style.dim('hint:')} run '{serve_cmd}' inside your project to upload files")
         emit_lines(lines)
         return 0
 
@@ -152,41 +257,59 @@ def run_rdlist(argv: list[str] | None = None) -> int:
 
     for ref in refs:
         size_str = format_bytes(ref.size_bytes)
+        fmt_tag = ref.fmt or "-"
+        label = ref.ref_key
         path_str = str(ref.path)
-        if cols < 72 or len(ref.name) + len(path_str) + 14 > cols:
-            lines.append(f"  {style.bold(ref.name)}  {style.dim(f'({size_str})')}")
+        if cols < 76 or len(label) + len(path_str) + 22 > cols:
+            lines.append(f"  {style.bold(label)}  {style.dim(f'[{fmt_tag}] ({size_str})')}")
             lines.append(f"    {style.dim(path_str)}")
         else:
             lines.append(
-                f"  {style.bold(ref.name.ljust(22))}  {style.dim(size_str.rjust(8))}  {path_str}"
+                f"  {style.bold(label.ljust(24))}  {style.dim(fmt_tag.ljust(4))}  {style.dim(size_str.rjust(8))}  {path_str}"
             )
     emit_lines(lines)
     return 0
 
 
 def run_rdclean(argv: list[str] | None = None) -> int:
-    """Safely delete specific or all REFdeck-managed files inside `refds/`."""
+    """Safely delete selected, aged, temporary, or all REFdeck-managed files."""
     prog_name = _configured_prog("clean", "rdclean")
     parser = argparse.ArgumentParser(
         prog=prog_name,
-        description=f"Delete uploaded reference images inside {STORAGE_DIR_NAME}/.",
+        description="Safely delete stored references or abandoned temp files.",
     )
     parser.add_argument(
         "filenames",
         nargs="*",
-        help="Reference filename(s) inside refds/ to delete (e.g. ref1.png).",
+        help="Reference identifier(s) to delete (e.g. ref1.png or ui/ref1.png).",
     )
     parser.add_argument(
         "-a",
         "--all",
         action="store_true",
-        help=f"Delete all REFdeck-managed images inside {STORAGE_DIR_NAME}/.",
+        help="Delete all managed references (or within --group if provided).",
+    )
+    parser.add_argument(
+        "--older-than",
+        default=None,
+        help="Delete references older than duration (e.g. 30m, 24h, 7d).",
+    )
+    parser.add_argument(
+        "--temps",
+        action="store_true",
+        help="Clean abandoned temporary upload fragments safely.",
+    )
+    parser.add_argument(
+        "-g",
+        "--group",
+        default=None,
+        help="Scope --all or --older-than cleanup to a specific group.",
     )
     parser.add_argument(
         "-y",
         "--yes",
         action="store_true",
-        help="Skip confirmation prompt when using --all.",
+        help="Skip interactive confirmation prompt for bulk deletions.",
     )
     parser.add_argument(
         "-d",
@@ -194,6 +317,12 @@ def run_rdclean(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help="Project directory (default: current directory).",
+    )
+    parser.add_argument(
+        "-s",
+        "--storage",
+        default=None,
+        help="Storage directory name override (default: configured setting).",
     )
     parser.add_argument(
         "-v",
@@ -209,12 +338,16 @@ def run_rdclean(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if not args.all and not args.filenames:
+    if not args.all and not args.filenames and not args.older_than and not args.temps:
         parser.print_help(sys.stderr)
         return 1
 
     try:
-        storage = _open_existing_storage(args.directory)
+        storage_name = resolve_storage_name(args.storage)
+        storage = _open_existing_storage(args.directory, storage_name)
+    except ValueError as exc:
+        print_error(str(exc))
+        return 1
     except StorageUnavailableError as exc:
         print_error(str(exc), hint="verify folder permissions on the project directory")
         return 1
@@ -226,21 +359,67 @@ def run_rdclean(argv: list[str] | None = None) -> int:
         return 1
 
     if storage is None:
-        if args.all:
-            emit_lines([f"No {STORAGE_DIR_NAME}/ directory found."])
+        if args.all or args.temps or args.older_than:
+            emit_lines([f"No {storage_name}/ directory found."])
             return 0
         serve_cmd = _configured_prog("serve", "refdeck")
         print_error(
-            f"no {STORAGE_DIR_NAME}/ directory found",
+            f"no {storage_name}/ directory found",
             hint=f"run '{serve_cmd}' in this directory first or check --directory",
         )
         return 1
 
     try:
+        if args.temps and not args.all and not args.filenames and not args.older_than:
+            removed = storage.cleanup_abandoned_temp_files(0)
+            print_status("ok", f"removed {removed} temporary upload file(s) from {storage_name}/")
+            return 0
+
+        if args.older_than:
+            try:
+                max_age = parse_duration_seconds(args.older_than)
+            except ValueError as exc:
+                print_error(str(exc))
+                return 1
+            cutoff = time.time() - max_age
+            refs = storage.list_references(group=args.group)
+            targets = [ref for ref in refs if ref.modified_at <= cutoff]
+            if not targets:
+                emit_lines([f"No references older than {args.older_than} found in {storage_name}/."])
+                return 0
+            if not args.yes:
+                if not sys.stdin.isatty():
+                    print_error(
+                        "confirmation required before bulk deletion",
+                        hint=f"pass '--yes' (`{prog_name} --older-than {args.older_than} --yes`)",
+                    )
+                    return 1
+                answer = input(
+                    f"Delete {len(targets)} reference file(s) older than {args.older_than}? [y/N]: "
+                ).strip().lower()
+                if answer not in ("y", "yes"):
+                    emit_lines(["Cancelled."])
+                    return 0
+            deleted_count = 0
+            for ref in targets:
+                try:
+                    storage.delete_reference(ref.ref_key)
+                    deleted_count += 1
+                except StorageError as exc:
+                    print_status("warn", f"skipped {ref.ref_key}: {exc}")
+            if args.temps:
+                storage.cleanup_abandoned_temp_files(0)
+            print_status("ok", f"deleted {deleted_count} reference file(s) older than {args.older_than}")
+            return 0
+
         if args.all:
-            refs = storage.list_references()
+            refs = storage.list_references(group=args.group)
             if not refs:
-                emit_lines([f"{STORAGE_DIR_NAME}/ is already empty."])
+                if args.temps:
+                    removed = storage.cleanup_abandoned_temp_files(0)
+                    print_status("ok", f"removed {removed} temporary file(s); {storage_name}/ is empty")
+                    return 0
+                emit_lines([f"{storage_name}/ is already empty."])
                 return 0
             if not args.yes:
                 if not sys.stdin.isatty():
@@ -249,8 +428,9 @@ def run_rdclean(argv: list[str] | None = None) -> int:
                         hint=f"pass '--yes' (`{prog_name} --all --yes`) in non-interactive shells",
                     )
                     return 1
+                scope_label = f"{storage_name}/{validate_group_name(args.group)}" if args.group else str(storage.storage_dir)
                 answer = input(
-                    f"Delete {len(refs)} reference file(s) from {storage.storage_dir}? [y/N]: "
+                    f"Delete {len(refs)} reference file(s) from {scope_label}? [y/N]: "
                 ).strip().lower()
                 if answer not in ("y", "yes"):
                     emit_lines(["Cancelled."])
@@ -258,11 +438,13 @@ def run_rdclean(argv: list[str] | None = None) -> int:
             deleted_count = 0
             for ref in refs:
                 try:
-                    storage.delete_reference(ref.name)
+                    storage.delete_reference(ref.ref_key)
                     deleted_count += 1
                 except StorageError as exc:
-                    print_status("warn", f"skipped {ref.name}: {exc}")
-            print_status("ok", f"deleted {deleted_count} reference file(s) from {STORAGE_DIR_NAME}/")
+                    print_status("warn", f"skipped {ref.ref_key}: {exc}")
+            if args.temps:
+                storage.cleanup_abandoned_temp_files(0)
+            print_status("ok", f"deleted {deleted_count} reference file(s) from {storage_name}/")
             return 0
 
         exit_code = 0
@@ -274,6 +456,8 @@ def run_rdclean(argv: list[str] | None = None) -> int:
             except StorageError as exc:
                 print_error(f"{name}: {exc}")
                 exit_code = 1
+        if args.temps:
+            storage.cleanup_abandoned_temp_files(0)
         return exit_code
     except Exception as exc:
         print_unexpected_error(exc, verbose=bool(args.verbose))
@@ -419,8 +603,10 @@ def run_rdconfig(argv: list[str] | None = None) -> int:
                 parsed: Any
                 if isinstance(default_val, bool):
                     parsed = _parse_bool_str(args.value)
-                else:
+                elif isinstance(default_val, int):
                     parsed = int(args.value)
+                else:
+                    parsed = str(args.value)
                 settings = save_user_settings({key: parsed})
             except ValueError as exc:
                 print_error(str(exc), hint=f"inspect valid options with '{prog_name}'")
@@ -457,22 +643,44 @@ def run_rdconfig(argv: list[str] | None = None) -> int:
 
 
 def run_rdclip(argv: list[str] | None = None) -> int:
-    """Copy uploaded reference path(s) from `refds/` to the system clipboard."""
+    """Copy uploaded reference path(s) or Markdown links to the system clipboard."""
     prog_name = _configured_prog("clip", "rdclip")
     parser = argparse.ArgumentParser(
         prog=prog_name,
-        description=f"Copy reference image path(s) from {STORAGE_DIR_NAME}/ to clipboard.",
+        description="Copy reference absolute paths, relative paths, or Markdown references.",
     )
     parser.add_argument(
         "filenames",
         nargs="*",
-        help="Specific reference filename(s) to copy (default: most recent upload).",
+        help="Specific reference name or group/name to copy (default: most recent).",
     )
     parser.add_argument(
         "-a",
         "--all",
         action="store_true",
-        help=f"Copy all paths in {STORAGE_DIR_NAME}/.",
+        help="Copy all paths in storage.",
+    )
+    parser.add_argument(
+        "-g",
+        "--group",
+        default=None,
+        help="Filter by logical group name.",
+    )
+    parser.add_argument(
+        "--format",
+        default="abs",
+        choices=("abs", "rel", "md"),
+        help="Output format: abs (absolute path), rel (project-relative), md (Markdown).",
+    )
+    parser.add_argument(
+        "--relative",
+        action="store_true",
+        help="Shortcut for --format rel.",
+    )
+    parser.add_argument(
+        "--markdown",
+        action="store_true",
+        help="Shortcut for --format md.",
     )
     parser.add_argument(
         "-d",
@@ -482,10 +690,16 @@ def run_rdclip(argv: list[str] | None = None) -> int:
         help="Project directory (default: current directory).",
     )
     parser.add_argument(
+        "-s",
+        "--storage",
+        default=None,
+        help="Storage directory name override (default: configured setting).",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
-        help="Show detailed clipboard error messages if copying fails.",
+        help="Show detailed clipboard diagnostics if copying fails.",
     )
     parser.add_argument(
         "-V",
@@ -495,8 +709,14 @@ def run_rdclip(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    fmt_mode = "md" if args.markdown else ("rel" if args.relative else args.format)
+
     try:
-        storage = _open_existing_storage(args.directory)
+        storage_name = resolve_storage_name(args.storage)
+        storage = _open_existing_storage(args.directory, storage_name)
+    except ValueError as exc:
+        print_error(str(exc))
+        return 1
     except StorageUnavailableError as exc:
         print_error(str(exc), hint="verify folder permissions on the project directory")
         return 1
@@ -510,47 +730,59 @@ def run_rdclip(argv: list[str] | None = None) -> int:
     if storage is None:
         serve_cmd = _configured_prog("serve", "refdeck")
         print_error(
-            f"no {STORAGE_DIR_NAME}/ directory found",
-            hint=f"run '{serve_cmd}' in this directory to upload reference images",
+            f"no {storage_name}/ directory found",
+            hint=f"run '{serve_cmd}' in this directory to upload references",
         )
         return 1
 
     try:
-        refs = storage.list_references()
+        refs = storage.list_references(group=args.group)
         if not refs:
-            print_error(f"no reference images found in {STORAGE_DIR_NAME}/")
+            print_error(f"no reference files found in {storage_name}/")
             return 1
 
         if args.all:
             selected = refs
         elif args.filenames:
-            by_name = {ref.name: ref for ref in refs}
+            by_key = {ref.ref_key: ref for ref in refs}
             selected = []
             for fname in args.filenames:
-                if fname not in by_name:
+                if fname in by_key:
+                    selected.append(by_key[fname])
+                    continue
+                matches = [ref for ref in refs if ref.name == fname]
+                if len(matches) == 1:
+                    selected.append(matches[0])
+                elif len(matches) > 1:
+                    keys = ", ".join(m.ref_key for m in matches)
                     print_error(
-                        f"'{fname}' not found in {STORAGE_DIR_NAME}/",
+                        f"'{fname}' matches multiple groups: {keys}",
+                        hint="specify group/filename (for example ui/ref1.png)",
+                    )
+                    return 1
+                else:
+                    print_error(
+                        f"'{fname}' not found in {storage_name}/",
                         hint=f"run '{_configured_prog('list', 'rdlist')}' to inspect available files",
                     )
                     return 1
-                selected.append(by_name[fname])
         else:
             selected = [max(refs, key=lambda r: (r.modified_at, r.name))]
 
-        payload = "\n".join(str(ref.path) for ref in selected)
+        payload = "\n".join(format_reference_copy_value(ref, fmt_mode) for ref in selected)
         emit_lines([payload])
         clip = copy_text(payload)
         if clip.success:
             print_status(
                 "ok",
-                f"copied {len(selected)} path{'s' if len(selected) != 1 else ''} via {clip.backend}",
+                f"copied {len(selected)} item{'s' if len(selected) != 1 else ''} ({fmt_mode}) via {clip.backend}",
                 stream=sys.stderr,
             )
         else:
             detail = f" ({clip.error})" if args.verbose and clip.error else ""
             print_status(
                 "warn",
-                f"clipboard utility unavailable{detail}; path printed above",
+                f"clipboard utility unavailable{detail}; value printed above",
                 stream=sys.stderr,
             )
         return 0

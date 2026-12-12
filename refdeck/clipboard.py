@@ -61,6 +61,41 @@ def _run_clipboard_command(
     return ClipboardResult(success=True, backend=backend)
 
 
+def detect_clipboard_backend() -> tuple[str | None, str]:
+    """Detect available system clipboard backend without writing to the clipboard."""
+    termux_cmd = shutil.which("termux-clipboard-set")
+    if termux_cmd:
+        return ("termux-clipboard-set", termux_cmd)
+
+    system = platform.system()
+    if system == "Darwin":
+        pbcopy_cmd = shutil.which("pbcopy")
+        return ("pbcopy", pbcopy_cmd) if pbcopy_cmd else (None, "pbcopy not found on PATH")
+
+    if system == "Windows":
+        clip_cmd = shutil.which("clip")
+        if clip_cmd:
+            return ("clip", clip_cmd)
+        ps_cmd = shutil.which("pwsh") or shutil.which("powershell")
+        return ("powershell", ps_cmd) if ps_cmd else (None, "neither clip nor PowerShell found")
+
+    if os.environ.get("WAYLAND_DISPLAY"):
+        wl_copy = shutil.which("wl-copy")
+        if wl_copy:
+            return ("wl-copy", wl_copy)
+    if os.environ.get("DISPLAY"):
+        xclip = shutil.which("xclip")
+        if xclip:
+            return ("xclip", xclip)
+        xsel = shutil.which("xsel")
+        if xsel:
+            return ("xsel", xsel)
+
+    if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"):
+        return (None, "install wl-copy, xclip, or xsel for desktop clipboard support")
+    return (None, "no display server or termux-clipboard-set detected")
+
+
 def copy_text(text: str) -> ClipboardResult:
     """Copy text to the platform clipboard if an available backend succeeds.
 

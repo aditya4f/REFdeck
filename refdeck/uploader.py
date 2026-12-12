@@ -1,18 +1,24 @@
-"""Pure-Python binary image signature, structural, and dimension validation."""
+"""Pure-Python file signature, structural, dimension, document, and safe ZIP validation."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import os
+from pathlib import Path, PurePosixPath
+import re
 import struct
 import threading
 import warnings
+import xml.etree.ElementTree as ET
+import zipfile
 import zlib
-from pathlib import Path
 
 from refdeck.config import (
     FORMAT_TO_EXTENSION,
     RefdeckConfig,
+    UPLOAD_READ_CHUNK_SIZE,
     get_rename_enabled,
+    load_user_settings,
 )
 from refdeck.multipart import ParsedUploadPart
 from refdeck.naming import resolve_target_stem
@@ -22,6 +28,8 @@ from refdeck.storage import (
     StorageFullError,
     StorageManager,
     StorageUnavailableError,
+    compute_file_sha256,
+    validate_group_name,
 )
 
 try:
@@ -52,6 +60,35 @@ _PNG_SAMPLES_PER_PIXEL: dict[int, int] = {
 _MAX_PNG_CHUNKS = 4096
 _MAX_PNG_DECOMPRESSED_BYTES = 320 * 1024 * 1024
 _MAX_ANIMATED_FRAMES = 1000
+_MAX_SVG_NODES = 10_000
+_DISALLOWED_SVG_TAGS = frozenset(
+    {
+        "script",
+        "foreignobject",
+        "iframe",
+        "object",
+        "embed",
+        "applet",
+        "meta",
+        "link",
+        "base",
+        "html",
+        "body",
+        "form",
+        "input",
+    }
+)
+_SVG_DANGEROUS_PREPARSE_RE = re.compile(
+    rb"<!\s*(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST)|<\?\s*xml-stylesheet",
+    re.IGNORECASE,
+)
+_SVG_UNSAFE_URI_RE = re.compile(
+    r"(?:javascript|vbscript|data\s*:\s*text/html|data\s*:\s*application/|expression\s*\()",
+    re.IGNORECASE,
+)
+_SVG_EXTERNAL_CSS_RE = re.compile(r"(?:@import|url\s*\(\s*['\"]?\s*https?:)", re.IGNORECASE)
+_PDF_MAGIC_RE = re.compile(rb"^%PDF-[12]\.[0-9]")
+
 _ARCHIVE_SIGNATURES: tuple[tuple[int, bytes, str], ...] = (
     (0, b"PK\x03\x04", "ZIP"),
     (0, b"PK\x05\x06", "ZIP"),
@@ -110,11 +147,20 @@ class UploadItemError:
 
 
 @dataclass(frozen=True)
+class DuplicateReferenceInfo:
+    """Details about an uploaded file skipped by SHA-256 duplicate detection."""
+
+    original_name: str
+    existing: ReferenceFile
+
+
+@dataclass(frozen=True)
 class UploadBatchResult:
     """Combined outcome of processing one or more uploaded files."""
 
     uploaded: list[ReferenceFile]
     errors: list[UploadItemError]
+    duplicates: list[DuplicateReferenceInfo] = field(default_factory=list)
 
 
 def _check_dimensions(width: int, height: int, config: RefdeckConfig) -> None:
@@ -542,14 +588,144 @@ def _validate_webp_file(file_path: Path, config: RefdeckConfig) -> None:
         raise UploadValidationError("WEBP container missing valid image frame.")
 
 
-def _sniff_format(header: bytes) -> str:
-    """Identify image format strictly from magic bytes and block archive payloads."""
+def _client_ext(filename: str | None) -> str:
+    if not filename:
+        return ""
+    dot = filename.rfind(".")
+    return filename[dot:].lower() if dot != -1 else ""
+
+
+def _validate_pdf_file(file_path: Path) -> None:
+    """Validate PDF signature, bounded object markers, and %%EOF trailer."""
+    size = file_path.stat().st_size
+    if size < 16:
+        raise UploadValidationError("Truncated or malformed PDF document.")
+    with open(file_path, "rb") as fh:
+        head = fh.read(min(size, 4096))
+        if _PDF_MAGIC_RE.match(head) is None:
+            raise UnsupportedMediaError("Invalid PDF signature.")
+        tail_offset = max(0, size - 2048)
+        fh.seek(tail_offset)
+        tail = fh.read(2048)
+        if b"%%EOF" not in tail:
+            raise UploadValidationError("Incomplete or truncated PDF (missing %%EOF trailer).")
+        if b"obj" not in head and size < 8192 and b"obj" not in tail:
+            # Scan bounded prefix for PDF object structure.
+            fh.seek(0)
+            sample = fh.read(min(size, 65536))
+            if b"obj" not in sample or b"endobj" not in sample:
+                raise UploadValidationError("Malformed PDF structure.")
+
+
+def _validate_svg_file(file_path: Path, config: RefdeckConfig) -> None:
+    """Validate UTF-8 SVG structure and reject DTDs, scripts, event handlers, and unsafe URIs."""
+    size = file_path.stat().st_size
+    if size == 0:
+        raise UploadValidationError("Uploaded SVG file is empty.")
+    max_svg = min(config.effective_max_file_size_bytes, config.max_svg_size_bytes)
+    if size > max_svg:
+        raise UploadTooLargeError(
+            f"SVG file exceeds maximum allowed size of {max_svg / (1024 * 1024):g} MB."
+        )
+
+    raw = file_path.read_bytes()
+    if b"\x00" in raw:
+        raise UploadValidationError("SVG contains invalid binary null bytes.")
+    if _SVG_DANGEROUS_PREPARSE_RE.search(raw) is not None:
+        raise UploadValidationError("SVG DTD/entity declarations are not allowed.")
+
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise UploadValidationError("SVG must be valid UTF-8 text.") from exc
+
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise UploadValidationError("Malformed SVG XML document.") from exc
+
+    root_tag = root.tag.rsplit("}", 1)[-1].lower()
+    if root_tag != "svg":
+        raise UnsupportedMediaError("XML file is not an SVG document.")
+
+    node_count = 0
+    for elem in root.iter():
+        node_count += 1
+        if node_count > _MAX_SVG_NODES:
+            raise UploadValidationError("SVG exceeds element complexity limit.")
+        tag = elem.tag.rsplit("}", 1)[-1].lower()
+        if tag in _DISALLOWED_SVG_TAGS:
+            raise UploadValidationError(f"Disallowed active element '<{tag}>' inside SVG.")
+        if tag == "style" and elem.text:
+            if _SVG_UNSAFE_URI_RE.search(elem.text) or _SVG_EXTERNAL_CSS_RE.search(elem.text):
+                raise UploadValidationError("Unsafe CSS rule inside SVG <style> element.")
+
+        for attr_key, attr_val in elem.attrib.items():
+            attr_name = attr_key.rsplit("}", 1)[-1].lower()
+            if attr_name.startswith("on"):
+                raise UploadValidationError("Event handler attributes inside SVG are not allowed.")
+            val_str = str(attr_val)
+            if _SVG_UNSAFE_URI_RE.search(val_str):
+                raise UploadValidationError("Unsafe script or data URI inside SVG attribute.")
+            if attr_name == "style" and _SVG_EXTERNAL_CSS_RE.search(val_str):
+                raise UploadValidationError("External URL references inside SVG style are not allowed.")
+
+
+def _validate_text_file(file_path: Path) -> None:
+    """Validate strictly UTF-8 plain text / Markdown without NUL or binary control bytes."""
+    total = 0
+    with open(file_path, "rb") as fh:
+        # Read via bounded incremental UTF-8 check in 64 KB blocks.
+        import codecs
+
+        decoder = codecs.getincrementaldecoder("utf-8")("strict")
+        while True:
+            chunk = fh.read(UPLOAD_READ_CHUNK_SIZE)
+            if not chunk:
+                try:
+                    decoder.decode(b"", final=True)
+                except UnicodeDecodeError as exc:
+                    raise UnsupportedMediaError("File is not valid UTF-8 text.") from exc
+                break
+            if b"\x00" in chunk:
+                raise UnsupportedMediaError("Binary file rejected as text/markdown.")
+            try:
+                text = decoder.decode(chunk, final=False)
+            except UnicodeDecodeError as exc:
+                raise UnsupportedMediaError("File is not valid UTF-8 text.") from exc
+            for ch in text:
+                code = ord(ch)
+                if code < 32 and ch not in ("\n", "\r", "\t"):
+                    raise UnsupportedMediaError("Text file contains disallowed binary control bytes.")
+            total += len(chunk)
+    if total == 0:
+        raise UploadValidationError("Uploaded text file is empty.")
+
+
+def _looks_like_svg_bytes(header: bytes) -> bool:
+    stripped = header.lstrip()
+    if stripped.startswith(b"\xef\xbb\xbf"):
+        stripped = stripped[3:].lstrip()
+    low = stripped.lower()
+    if low.startswith(b"<svg"):
+        return True
+    if low.startswith(b"<?xml") and b"<svg" in low:
+        return True
+    return False
+
+
+def _sniff_format(header: bytes, *, client_filename: str | None = None) -> str:
+    """Identify supported format strictly from magic/structure and block unsafe files."""
+    ext = _client_ext(client_filename)
     for offset, sig, archive_kind in _ARCHIVE_SIGNATURES:
         end = offset + len(sig)
         if len(header) >= end and header[offset:end] == sig:
+            if archive_kind == "ZIP" and ext == ".zip":
+                return "ZIP"
             raise UnsupportedMediaError(
-                f"Archive files ({archive_kind}) are not permitted. Only PNG, JPG, WEBP, GIF, and BMP images are allowed."
+                f"Archive files ({archive_kind}) are not permitted without explicit .zip archive upload."
             )
+
     if len(header) >= 8 and header[:8] == b"\x89PNG\r\n\x1a\n":
         return "PNG"
     if len(header) >= 3 and header[:3] == b"\xff\xd8\xff":
@@ -560,8 +736,16 @@ def _sniff_format(header: bytes) -> str:
         return "WEBP"
     if len(header) >= 2 and header[:2] == b"BM":
         return "BMP"
+    if _PDF_MAGIC_RE.match(header) is not None:
+        return "PDF"
+    if _looks_like_svg_bytes(header):
+        return "SVG"
+
+    if ext in (".txt", ".md"):
+        return "MD" if ext == ".md" else "TXT"
+
     raise UnsupportedMediaError(
-        "Unsupported file format. Only PNG, JPG, WEBP, GIF, and BMP images are allowed."
+        "Unsupported file format. Supported: PNG, JPG, WEBP, GIF, BMP, SVG, PDF, TXT, MD, and ZIP."
     )
 
 
@@ -572,7 +756,9 @@ def _optional_pillow_verify(
     if _PILImage is None or _PILImageFile is None:
         return
 
-    allowed_list = sorted(config.allowed_formats)
+    allowed_list = sorted(
+        fmt for fmt in config.allowed_formats if fmt in ("PNG", "JPEG", "WEBP", "GIF", "BMP")
+    )
     with _PIL_GLOBAL_LOCK:
         previous_max_pixels = _PILImage.MAX_IMAGE_PIXELS
         previous_truncated = _PILImageFile.LOAD_TRUNCATED_IMAGES
@@ -602,8 +788,13 @@ def _optional_pillow_verify(
             _PILImageFile.LOAD_TRUNCATED_IMAGES = previous_truncated
 
 
-def validate_image_file(file_path: Path, config: RefdeckConfig) -> str:
-    """Validate binary magic bytes, dimensions, structural integrity, and optional Pillow decode."""
+def validate_image_file(
+    file_path: Path,
+    config: RefdeckConfig,
+    *,
+    client_filename: str | None = None,
+) -> str:
+    """Validate file signature, content structure, dimensions, and security invariants."""
     try:
         with open(file_path, "rb") as fh:
             header = fh.read(512)
@@ -613,9 +804,11 @@ def validate_image_file(file_path: Path, config: RefdeckConfig) -> str:
     if not header:
         raise UploadValidationError("Uploaded file is empty.")
 
-    detected_format = _sniff_format(header)
+    detected_format = _sniff_format(header, client_filename=client_filename)
+    if detected_format == "ZIP":
+        return "ZIP"
     if detected_format not in config.allowed_formats:
-        raise UnsupportedMediaError("Unsupported image format.")
+        raise UnsupportedMediaError("Unsupported file format.")
 
     if detected_format == "PNG":
         _validate_png_stream(file_path, config)
@@ -627,31 +820,223 @@ def validate_image_file(file_path: Path, config: RefdeckConfig) -> str:
         _validate_bmp_file(file_path, config)
     elif detected_format == "WEBP":
         _validate_webp_file(file_path, config)
+    elif detected_format == "SVG":
+        _validate_svg_file(file_path, config)
+    elif detected_format == "PDF":
+        _validate_pdf_file(file_path)
+    elif detected_format in ("TXT", "MD"):
+        _validate_text_file(file_path)
 
-    _optional_pillow_verify(file_path, detected_format, config)
+    if detected_format in ("PNG", "JPEG", "WEBP", "GIF", "BMP"):
+        _optional_pillow_verify(file_path, detected_format, config)
     return detected_format
 
 
+def _safe_zip_leaf_name(raw_entry_name: str) -> str:
+    if not raw_entry_name or "\x00" in raw_entry_name:
+        raise UploadValidationError("ZIP archive contains an invalid entry filename.")
+    norm = raw_entry_name.replace("\\", "/")
+    if norm.startswith("/") or ":" in norm.split("/", 1)[0]:
+        raise UploadValidationError("ZIP archive contains unsafe absolute path.")
+    parts = [p for p in PurePosixPath(norm).parts if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        raise UploadValidationError("ZIP archive contains unsafe traversal path.")
+    return parts[-1]
+
+
+def _extract_and_validate_zip(
+    zip_path: Path,
+    storage: StorageManager,
+    config: RefdeckConfig,
+    *,
+    zip_label: str,
+    group: str,
+    rename_enabled: bool,
+    detect_duplicates: bool,
+) -> tuple[list[ReferenceFile], list[UploadItemError], list[DuplicateReferenceInfo]]:
+    """Safely validate and extract supported references from a ZIP collection."""
+    uploaded: list[ReferenceFile] = []
+    errors: list[UploadItemError] = []
+    duplicates: list[DuplicateReferenceInfo] = []
+
+    try:
+        zf_ctx = zipfile.ZipFile(zip_path, "r")
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise UploadValidationError("Malformed or unreadable ZIP archive.") from exc
+
+    staged: list[tuple[Path, str, str, str | None]] = []
+    try:
+        with zf_ctx as zf:
+            infos = zf.infolist()
+            valid_entries: list[tuple[zipfile.ZipInfo, str]] = []
+            declared_total = 0
+            max_single = config.effective_max_file_size_bytes
+
+            for info in infos:
+                if info.is_dir():
+                    continue
+                norm = info.filename.replace("\\", "/")
+                if norm.startswith("__MACOSX/") or Path(norm).name in (".DS_Store", "Thumbs.db"):
+                    continue
+                if Path(norm).name.startswith("._"):
+                    continue
+                if info.flag_bits & 0x1:
+                    raise UploadValidationError("Encrypted ZIP archives are not supported.")
+                unix_mode = (info.external_attr >> 16) & 0o170000
+                if unix_mode == 0o120000:
+                    raise UploadValidationError("ZIP archive symbolic links are not permitted.")
+
+                leaf = _safe_zip_leaf_name(info.filename)
+                if len(valid_entries) >= config.max_zip_entries:
+                    raise UploadValidationError(
+                        f"ZIP archive exceeds maximum of {config.max_zip_entries} files."
+                    )
+                if info.file_size < 0 or info.file_size > max_single:
+                    raise UploadTooLargeError(
+                        f"ZIP entry '{leaf}' exceeds maximum single file size limit."
+                    )
+                if info.compress_size == 0 and info.file_size > 1024:
+                    raise UploadValidationError("Suspicious compressed ZIP header detected.")
+                declared_total += info.file_size
+                if declared_total > config.max_zip_uncompressed_bytes:
+                    raise UploadTooLargeError("ZIP archive total uncompressed size exceeds limit.")
+                valid_entries.append((info, leaf))
+
+            if not valid_entries:
+                raise UploadValidationError("ZIP archive contains no reference files.")
+
+            cumulative_actual = 0
+            for info, leaf in valid_entries:
+                temp_member, fd = storage.create_temp_file()
+                actual_bytes = 0
+                try:
+                    with zf.open(info, "r") as src, os.fdopen(fd, "wb") as dst:
+                        while True:
+                            chunk = src.read(UPLOAD_READ_CHUNK_SIZE)
+                            if not chunk:
+                                break
+                            actual_bytes += len(chunk)
+                            cumulative_actual += len(chunk)
+                            if actual_bytes > max_single or actual_bytes > info.file_size:
+                                raise UploadValidationError(
+                                    f"ZIP entry '{leaf}' exceeds declared or allowed size (possible ZIP bomb)."
+                                )
+                            if cumulative_actual > config.max_zip_uncompressed_bytes:
+                                raise UploadTooLargeError(
+                                    "ZIP archive exceeds uncompressed extraction limit."
+                                )
+                            dst.write(chunk)
+                        dst.flush()
+
+                    if actual_bytes == 0:
+                        storage.discard_temp_file(temp_member)
+                        errors.append(
+                            UploadItemError(f"{zip_label}/{leaf}", "ZIP entry is empty.", 400)
+                        )
+                        continue
+
+                    fmt = validate_image_file(temp_member, config, client_filename=leaf)
+                    if fmt == "ZIP":
+                        raise UnsupportedMediaError("Nested ZIP archives are not permitted.")
+                    ext = FORMAT_TO_EXTENSION[fmt]
+                    stem = resolve_target_stem(leaf, rename_enabled=rename_enabled)
+                    staged.append((temp_member, fmt, ext, stem))
+                    temp_member = None  # ownership moved to staged
+                except UploadError as exc:
+                    if temp_member is not None:
+                        storage.discard_temp_file(temp_member)
+                    errors.append(UploadItemError(f"{zip_label}/{leaf}", str(exc), exc.status_code))
+                except (zipfile.BadZipFile, RuntimeError, EOFError, zlib.error, ValueError):
+                    if temp_member is not None:
+                        storage.discard_temp_file(temp_member)
+                    errors.append(
+                        UploadItemError(
+                            f"{zip_label}/{leaf}",
+                            "Malformed or corrupted ZIP entry stream.",
+                            400,
+                        )
+                    )
+                except BaseException:
+                    if temp_member is not None:
+                        storage.discard_temp_file(temp_member)
+                    raise
+
+        for temp_member, fmt, ext, stem in staged:
+            try:
+                if detect_duplicates:
+                    digest = compute_file_sha256(temp_member)
+                    dup = storage.find_duplicate_by_sha256(digest)
+                    if dup is not None:
+                        storage.discard_temp_file(temp_member)
+                        duplicates.append(
+                            DuplicateReferenceInfo(
+                                original_name=f"{stem or 'item'}{ext}",
+                                existing=dup,
+                            )
+                        )
+                        continue
+                ref = storage.commit_temp_file(
+                    temp_member,
+                    ext,
+                    preferred_stem=stem,
+                    group=group,
+                    fmt=fmt,
+                )
+                uploaded.append(ref)
+            finally:
+                storage.discard_temp_file(temp_member)
+    except BaseException:
+        for temp_member, _fmt, _ext, _stem in staged:
+            storage.discard_temp_file(temp_member)
+        raise
+
+    return uploaded, errors, duplicates
+
+
 class UploadProcessor:
-    """Coordinates bounded, validated, concurrent-safe image uploads."""
+    """Coordinates bounded, validated, concurrent-safe file uploads."""
 
     def __init__(self, storage: StorageManager, config: RefdeckConfig) -> None:
         self.storage = storage
         self.config = config
         self._semaphore = threading.Semaphore(config.max_concurrent_uploads)
 
-    def process_parsed_parts(self, parts: list[ParsedUploadPart]) -> UploadBatchResult:
-        """Validate streamed temporary upload parts and commit valid images to `refds/`."""
+    def process_parsed_parts(
+        self,
+        parts: list[ParsedUploadPart],
+        *,
+        group: str = "",
+        detect_duplicates: bool | None = None,
+    ) -> UploadBatchResult:
+        """Validate streamed temporary upload parts and commit valid files to storage."""
         max_files = self.config.effective_max_files_per_request
         if not parts:
-            raise UploadValidationError("No image files provided.")
+            raise UploadValidationError("No files provided.")
         if len(parts) > max_files:
             raise UploadValidationError(
                 f"Too many files in one request (maximum {max_files})."
             )
 
+        clean_group = validate_group_name(group)
+        settings = load_user_settings()
+        rename_enabled = (
+            self.config.rename_enabled
+            if self.config.rename_enabled is not None
+            else bool(settings.get("rename_enabled", get_rename_enabled()))
+        )
+        check_dupes = (
+            detect_duplicates
+            if detect_duplicates is not None
+            else (
+                self.config.detect_duplicates
+                if self.config.detect_duplicates is not None
+                else bool(settings.get("detect_duplicates", False))
+            )
+        )
+
         uploaded: list[ReferenceFile] = []
         errors: list[UploadItemError] = []
+        duplicates: list[DuplicateReferenceInfo] = []
 
         with self._semaphore:
             for part in parts:
@@ -665,13 +1050,34 @@ class UploadProcessor:
                     if temp_path is None or part.size_bytes == 0:
                         raise UploadValidationError("Uploaded file is empty.")
 
-                    fmt = validate_image_file(temp_path, self.config)
-                    extension = FORMAT_TO_EXTENSION[fmt]
-                    rename_enabled = (
-                        self.config.rename_enabled
-                        if self.config.rename_enabled is not None
-                        else get_rename_enabled()
+                    fmt = validate_image_file(
+                        temp_path, self.config, client_filename=part.filename
                     )
+                    if fmt == "ZIP":
+                        zip_up, zip_err, zip_dups = _extract_and_validate_zip(
+                            temp_path,
+                            self.storage,
+                            self.config,
+                            zip_label=label,
+                            group=clean_group,
+                            rename_enabled=rename_enabled,
+                            detect_duplicates=check_dupes,
+                        )
+                        uploaded.extend(zip_up)
+                        errors.extend(zip_err)
+                        duplicates.extend(zip_dups)
+                        continue
+
+                    if check_dupes:
+                        digest = compute_file_sha256(temp_path)
+                        dup = self.storage.find_duplicate_by_sha256(digest)
+                        if dup is not None:
+                            duplicates.append(
+                                DuplicateReferenceInfo(original_name=label, existing=dup)
+                            )
+                            continue
+
+                    extension = FORMAT_TO_EXTENSION[fmt]
                     preferred_stem = resolve_target_stem(
                         part.filename,
                         rename_enabled=rename_enabled,
@@ -680,6 +1086,8 @@ class UploadProcessor:
                         temp_path,
                         extension,
                         preferred_stem=preferred_stem,
+                        group=clean_group,
+                        fmt=fmt,
                     )
                     temp_path = None
                     uploaded.append(ref)
@@ -695,7 +1103,7 @@ class UploadProcessor:
                     errors.append(
                         UploadItemError(
                             original_name=label,
-                            error="Insufficient disk space to save image.",
+                            error="Insufficient disk space to save file.",
                             status_code=507,
                         )
                     )
@@ -711,4 +1119,4 @@ class UploadProcessor:
                     if temp_path is not None:
                         self.storage.discard_temp_file(temp_path)
 
-        return UploadBatchResult(uploaded=uploaded, errors=errors)
+        return UploadBatchResult(uploaded=uploaded, errors=errors, duplicates=duplicates)

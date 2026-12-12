@@ -27,7 +27,7 @@
       <div class="topbar-actions">
         <div class="segmented" role="tablist" aria-label="REFdeck views">
           <button id="tab-uploads" type="button" class="seg-btn active" role="tab" aria-selected="true">
-            Uploads (<span id="ref-count">0</span>)
+            Refs (<span id="ref-count">0</span>)
           </button>
           <button id="tab-settings" type="button" class="seg-btn" role="tab" aria-selected="false">
             Settings
@@ -52,7 +52,7 @@
   <main class="container">
     <section id="auth-card" class="neo-card hidden animate-in" aria-live="polite">
       <h2 class="section-title">Session Token Required</h2>
-      <p class="muted-copy">Open the full upload URL from your terminal or enter the session token below.</p>
+      <p class="muted-copy">Open the full upload URL from your terminal or paste the session token below.</p>
       <form id="token-form" class="token-form">
         <label class="sr-only" for="token-input">Session token</label>
         <input
@@ -72,7 +72,7 @@
     <section id="panel-uploads" class="tab-panel animate-in">
       <div class="hero">
         <h1 class="hero-title">
-          Save images into <span class="hero-highlight" id="folder-highlight">refds/</span>
+          Save into <span class="hero-highlight" id="folder-highlight">refds/</span>
         </h1>
         <p class="hero-sub">
           <strong id="project-subtitle">Local workspace</strong> ·
@@ -85,7 +85,7 @@
         class="drop-zone neo-card"
         role="button"
         tabindex="0"
-        aria-label="Select or drop reference images"
+        aria-label="Select or drop reference files"
       >
         <div class="drop-icon-wrap" aria-hidden="true">
           <svg class="icon-svg icon-lg" viewBox="0 0 24 24">
@@ -94,10 +94,25 @@
             <path d="M20 16v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3"></path>
           </svg>
         </div>
-        <p class="drop-title">Drop images here or tap to browse</p>
-        <p class="drop-hint">PNG, JPG, WEBP, GIF, BMP · Multiple selection supported</p>
+        <p class="drop-title">Drop files here or pick from device</p>
+        <p class="drop-hint">Images, SVG, PDF, TXT, MD, ZIP collections</p>
+
+        <div class="upload-group-row" id="upload-group-row">
+          <label for="upload-group-input" class="group-label">Group:</label>
+          <input
+            id="upload-group-input"
+            class="neo-input input-sm"
+            list="group-datalist"
+            placeholder="default (root)"
+            maxlength="48"
+            autocomplete="off"
+          >
+          <datalist id="group-datalist"></datalist>
+        </div>
+
         <div class="drop-cta">
-          <label for="file-input" class="neo-btn pill-yellow">Choose Images</label>
+          <label for="file-input" class="neo-btn pill-yellow">Choose Files</label>
+          <label for="camera-input" class="neo-btn pill-blue">Camera</label>
         </div>
       </div>
 
@@ -106,28 +121,54 @@
         class="file-input"
         type="file"
         multiple
-        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml,application/pdf,text/plain,text/markdown,application/zip,.svg,.pdf,.txt,.md,.zip"
+      >
+      <input
+        id="camera-input"
+        class="file-input"
+        type="file"
+        accept="image/*"
+        capture="environment"
       >
 
-      <div id="progress-wrap" class="neo-card progress-wrap hidden" aria-live="polite">
-        <div class="progress-header">
-          <span id="progress-label">Uploading</span>
-          <span id="progress-percent">0%</span>
+      <div id="queue-card" class="neo-card hidden" aria-live="polite">
+        <div class="section-header">
+          <h2>Upload Queue</h2>
+          <button id="clear-queue-btn" type="button" class="neo-btn pill-white btn-sm">Clear Done</button>
         </div>
-        <div class="progress-track">
-          <div id="progress-bar" class="progress-bar"></div>
-        </div>
+        <ul id="queue-list" class="queue-list"></ul>
       </div>
 
       <div id="feedback-box" class="feedback hidden" role="status" aria-live="polite"></div>
 
       <div class="neo-card">
         <div class="section-header">
-          <h2>Uploaded References</h2>
+          <h2>Saved References</h2>
           <button id="copy-all-btn" type="button" class="neo-btn pill-white btn-sm hidden">Copy All Paths</button>
         </div>
+
+        <div class="filter-bar">
+          <label class="sr-only" for="search-input">Search filename</label>
+          <input
+            id="search-input"
+            class="neo-input input-sm"
+            type="search"
+            placeholder="Search filename..."
+            autocomplete="off"
+          >
+          <select id="group-filter" class="neo-select" aria-label="Filter by group">
+            <option value="__all__">All groups</option>
+            <option value="">default</option>
+          </select>
+          <select id="sort-select" class="neo-select" aria-label="Sort references">
+            <option value="newest">Newest</option>
+            <option value="oldest">Oldest</option>
+            <option value="name">Filename</option>
+          </select>
+        </div>
+
         <div id="empty-state" class="empty-state">
-          No images saved yet. Pick from gallery or drop files above.
+          No matching references yet. Pick from gallery, camera, or drop files above.
         </div>
         <ul id="reference-list" class="reference-list"></ul>
       </div>
@@ -136,21 +177,29 @@
     <section id="panel-config" class="tab-panel hidden animate-in">
       <div class="neo-card">
         <h2 class="section-title">Session Behavior</h2>
-        <p class="muted-copy">Changes sync immediately with REFdeck CLI commands.</p>
+        <p class="muted-copy">Changes sync immediately with CLI settings.</p>
 
         <div class="config-list">
           <div class="config-row">
             <div class="config-meta">
               <strong>Smart Rename</strong>
-              <span>Rename camera/random filenames to sequential <code>refN</code> slots while keeping meaningful names.</span>
+              <span>Rename generic/random names to <code>refN</code> while keeping meaningful names.</span>
             </div>
             <button id="toggle-rename" type="button" class="neo-btn toggle-pill pill-green" data-setting="rename_enabled">ON</button>
           </div>
 
           <div class="config-row">
             <div class="config-meta">
+              <strong>Duplicate Check (SHA-256)</strong>
+              <span>Skip saving exact duplicate content and return the existing reference.</span>
+            </div>
+            <button id="toggle-dupes" type="button" class="neo-btn toggle-pill pill-white" data-setting="detect_duplicates">OFF</button>
+          </div>
+
+          <div class="config-row">
+            <div class="config-meta">
               <strong>Auto Clipboard</strong>
-              <span>Copy newly saved image paths automatically.</span>
+              <span>Copy newly uploaded paths automatically.</span>
             </div>
             <button id="toggle-clipboard" type="button" class="neo-btn toggle-pill pill-green" data-setting="auto_clipboard">ON</button>
           </div>
@@ -158,7 +207,7 @@
           <div class="config-row">
             <div class="config-meta">
               <strong>Auto .gitignore</strong>
-              <span>Add <code>refds/</code> to <code>.gitignore</code> automatically on startup.</span>
+              <span>Ensure the storage folder is ignored in <code>.gitignore</code> on startup.</span>
             </div>
             <button id="toggle-gitignore" type="button" class="neo-btn toggle-pill pill-green" data-setting="auto_gitignore">ON</button>
           </div>
@@ -166,12 +215,16 @@
           <div class="config-row">
             <div class="config-meta">
               <strong>Auto-Open Browser</strong>
-              <span>Launch the upload page automatically when starting REFdeck.</span>
+              <span>Launch the upload URL automatically when starting REFdeck.</span>
             </div>
             <button id="toggle-browser" type="button" class="neo-btn toggle-pill pill-green" data-setting="open_browser_default">ON</button>
           </div>
 
           <form id="limits-form" class="limits-grid">
+            <label class="field-box">
+              <span>Storage Folder (for next launch)</span>
+              <input id="input-storage-dir" class="neo-input" type="text" maxlength="48" value="refds" required>
+            </label>
             <label class="field-box">
               <span>Max File Size (MB)</span>
               <input id="input-max-mb" class="neo-input" type="number" min="1" max="100" value="15" required>
@@ -181,7 +234,7 @@
               <input id="input-max-files" class="neo-input" type="number" min="1" max="50" value="20" required>
             </label>
             <div class="limits-actions">
-              <button type="submit" class="neo-btn pill-yellow btn-sm">Save Limits</button>
+              <button type="submit" class="neo-btn pill-yellow btn-sm">Save Settings</button>
               <button id="reset-config-btn" type="button" class="neo-btn pill-white btn-sm">Reset Defaults</button>
             </div>
           </form>
@@ -194,17 +247,31 @@
         <h2 class="section-title">Workspace Maintenance</h2>
         <div class="inline-actions">
           <button id="action-gitignore-btn" type="button" class="neo-btn pill-green btn-sm">Sync .gitignore</button>
-          <button id="action-clean-btn" type="button" class="neo-btn pill-pink btn-sm">Clear All refds/</button>
+          <button id="action-clean-btn" type="button" class="neo-btn pill-pink btn-sm">Clear All References</button>
         </div>
       </div>
 
       <div class="neo-card">
-        <h2 class="section-title">Configured CLI Commands</h2>
-        <p class="muted-copy">Loaded from <code>commands.toml</code>. Customize names without editing source code.</p>
+        <h2 class="section-title">CLI Commands</h2>
+        <p class="muted-copy">Tap Copy to paste into Termux or your SSH terminal.</p>
         <ul id="cmd-list" class="cmd-list"></ul>
       </div>
     </section>
   </main>
+
+  <div id="preview-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="preview-title">
+    <div class="modal-backdrop" id="preview-backdrop"></div>
+    <div class="modal-card neo-card">
+      <div class="section-header">
+        <div>
+          <h2 id="preview-title">Preview</h2>
+          <p id="preview-meta" class="muted-copy modal-meta"></p>
+        </div>
+        <button id="preview-close" type="button" class="neo-btn pill-white btn-sm">Close</button>
+      </div>
+      <div id="preview-body" class="preview-body"></div>
+    </div>
+  </div>
 
   <script src="/static/app.js" defer></script>
 </body>

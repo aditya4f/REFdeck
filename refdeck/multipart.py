@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from email.message import Message
 from email.parser import BytesParser
+import email.policy
 from email.utils import collapse_rfc2231_value
 import errno
 import os
@@ -77,7 +78,7 @@ def extract_multipart_boundary(content_type: str | None) -> bytes:
 
 def _parse_part_headers(header_bytes: bytes) -> tuple[str, str | None, str | None]:
     """Extract field name, optional filename, and optional Content-Type from part headers."""
-    msg = BytesParser().parsebytes(header_bytes)
+    msg = BytesParser(policy=email.policy.default).parsebytes(header_bytes)
     disp = msg.get("Content-Disposition")
     if not disp:
         raise MultipartValidationError("Missing Content-Disposition header in multipart part.")

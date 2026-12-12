@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace as dataclass_replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 import json
@@ -9,7 +10,7 @@ import os
 from pathlib import Path
 import socket
 from typing import Any, Callable
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from refdeck import __version__
 from refdeck.commands_config import (
@@ -19,6 +20,10 @@ from refdeck.commands_config import (
     load_commands_config,
 )
 from refdeck.config import (
+    ACCEPT_MIME_TYPES,
+    DEFAULT_MAX_TEXT_PREVIEW_BYTES,
+    FORMAT_TO_MIME,
+    PREVIEWABLE_IMAGE_FORMATS,
     RefdeckConfig,
     load_user_settings,
     reset_user_settings,
@@ -76,10 +81,20 @@ def _load_web_asset(filename: str) -> bytes:
 
 def _reference_to_dict(ref: ReferenceFile) -> dict[str, Any]:
     """Serialize ReferenceFile metadata for authenticated API responses."""
+    stem = Path(ref.name).stem
+    md_ref = (
+        f"![{stem}]({ref.relative_path})"
+        if ref.fmt in PREVIEWABLE_IMAGE_FORMATS
+        else f"[{ref.name}]({ref.relative_path})"
+    )
     return {
         "name": ref.name,
+        "ref_key": ref.ref_key,
+        "group": ref.group,
+        "format": ref.fmt,
         "relative_path": ref.relative_path,
         "path": str(ref.path),
+        "markdown": md_ref,
         "size_bytes": ref.size_bytes,
         "modified_at": ref.modified_at,
     }
@@ -130,22 +145,7 @@ class RefdeckHTTPServer(ThreadingHTTPServer):
 
         actual_port = int(self.server_address[1])
         if actual_port != self.config.port:
-            self.config = RefdeckConfig(
-                project_dir=self.config.project_dir,
-                port=actual_port,
-                token=self.config.token,
-                host=self.config.host,
-                storage_dir_name=self.config.storage_dir_name,
-                max_file_size_bytes=self.config.max_file_size_bytes,
-                max_files_per_request=self.config.max_files_per_request,
-                max_image_width=self.config.max_image_width,
-                max_image_height=self.config.max_image_height,
-                max_image_pixels=self.config.max_image_pixels,
-                max_concurrent_uploads=self.config.max_concurrent_uploads,
-                request_timeout_seconds=self.config.request_timeout_seconds,
-                rename_enabled=self.config.rename_enabled,
-                allowed_formats=self.config.allowed_formats,
-            )
+            self.config = dataclass_replace(self.config, port=actual_port)
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         """Suppress noisy socket tracebacks on abrupt client disconnects."""
@@ -372,14 +372,22 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                     {
                         "version": __version__,
                         "project_name": storage.project_dir.name,
+                        "project_dir": str(storage.project_dir),
                         "storage_dir_name": storage.storage_dir_name,
                         "port": config.port,
                         "max_file_size_bytes": config.effective_max_file_size_bytes,
                         "max_files_per_request": config.effective_max_files_per_request,
                         "max_image_width": config.max_image_width,
                         "max_image_height": config.max_image_height,
-                        "allowed_formats": ["PNG", "JPG", "WEBP", "GIF", "BMP"],
+                        "allowed_formats": ["PNG", "JPG", "WEBP", "GIF", "BMP", "SVG", "PDF", "TXT", "MD", "ZIP"],
+                        "accept_mime_types": ACCEPT_MIME_TYPES,
                         "rename_enabled": rename_enabled,
+                        "detect_duplicates": (
+                            config.detect_duplicates
+                            if config.detect_duplicates is not None
+                            else bool(settings.get("detect_duplicates", False))
+                        ),
+                        "groups": storage.list_groups(),
                         "settings": settings,
                         "commands": command_entries,
                     },
@@ -419,7 +427,9 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 if method != "POST":
                     self._send_json(405, {"detail": "Method not allowed."})
                     return
-                gi_res = ensure_gitignore(storage.project_dir)
+                gi_res = ensure_gitignore(
+                    storage.project_dir, entry=f"{storage.storage_dir_name}/"
+                )
                 self._send_json(
                     200,
                     {"status": gi_res.status, "warning": gi_res.warning},
@@ -461,8 +471,22 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 if method != "GET":
                     self._send_json(405, {"detail": "Method not allowed."})
                     return
+                query_params = parse_qs(urlsplit(self.path).query)
+                group_filter: str | None = None
+                if "group" in query_params:
+                    group_filter = query_params["group"][0]
+                search_q = query_params.get("q", [""])[0]
+                sort_by = query_params.get("sort", ["default"])[0].strip().lower()
+                if sort_by not in ("default", "newest", "oldest", "name"):
+                    sort_by = "default"
                 try:
-                    refs = storage.list_references()
+                    refs = storage.list_references(
+                        group=group_filter, query=search_q, sort_by=sort_by  # type: ignore[arg-type]
+                    )
+                    groups = storage.list_groups()
+                except InvalidReferenceNameError as exc:
+                    self._send_json(400, {"detail": str(exc)})
+                    return
                 except StorageUnavailableError:
                     self._send_json(503, {"detail": "Storage directory unavailable."})
                     return
@@ -471,8 +495,18 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                     return
                 self._send_json(
                     200,
-                    {"references": [_reference_to_dict(ref) for ref in refs]},
+                    {
+                        "references": [_reference_to_dict(ref) for ref in refs],
+                        "groups": groups,
+                    },
                 )
+                return
+
+            if path == "/api/references/content":
+                if method not in ("GET", "HEAD"):
+                    self._send_json(405, {"detail": "Method not allowed."})
+                    return
+                self._handle_reference_content(head_only=head_only)
                 return
 
             if path == "/api/upload":
@@ -489,6 +523,13 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 self._handle_rename()
                 return
 
+            if path == "/api/references/move":
+                if method != "POST":
+                    self._send_json(405, {"detail": "Method not allowed."})
+                    return
+                self._handle_move()
+                return
+
             if path.startswith("/api/references/"):
                 if method != "DELETE":
                     self._send_json(405, {"detail": "Method not allowed."})
@@ -497,20 +538,8 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 filename = unquote(raw_name)
                 try:
                     deleted = storage.delete_reference(filename)
-                except InvalidReferenceNameError:
-                    self._send_json(400, {"detail": "Invalid reference filename."})
-                    return
-                except ReferenceNotFoundError:
-                    self._send_json(404, {"detail": "Reference file not found."})
-                    return
-                except StorageSecurityError:
-                    self._send_json(400, {"detail": "Invalid reference file."})
-                    return
-                except StorageUnavailableError:
-                    self._send_json(503, {"detail": "Storage directory unavailable."})
-                    return
-                except StorageError:
-                    self._send_json(500, {"detail": "Unable to delete reference."})
+                except StorageError as exc:
+                    self._send_storage_error(exc, "Unable to delete reference.")
                     return
                 if self.server.on_delete is not None:
                     try:
@@ -534,6 +563,93 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
             except OSError:
                 self.close_connection = True
 
+    def _send_storage_error(self, exc: StorageError, default_msg: str) -> None:
+        if isinstance(exc, InvalidReferenceNameError):
+            self._send_json(400, {"detail": str(exc)})
+        elif isinstance(exc, ReferenceNotFoundError):
+            self._send_json(404, {"detail": "Reference file not found."})
+        elif isinstance(exc, ReferenceConflictError):
+            self._send_json(409, {"detail": str(exc)})
+        elif isinstance(exc, StorageSecurityError):
+            self._send_json(403, {"detail": str(exc)})
+        elif isinstance(exc, StorageFullError):
+            self._send_json(507, {"detail": "Insufficient disk space."})
+        elif isinstance(exc, StorageUnavailableError):
+            self._send_json(503, {"detail": "Storage directory unavailable."})
+        else:
+            self._send_json(500, {"detail": default_msg})
+
+    def _handle_reference_content(self, *, head_only: bool = False) -> None:
+        query_params = parse_qs(urlsplit(self.path).query)
+        ref_key = query_params.get("ref", [""])[0]
+        if not ref_key:
+            self._send_json(400, {"detail": "Missing 'ref' query parameter."})
+            return
+
+        max_bytes: int | None = None
+        if "max_bytes" in query_params:
+            try:
+                requested = int(query_params["max_bytes"][0])
+                max_bytes = max(1, min(requested, DEFAULT_MAX_TEXT_PREVIEW_BYTES))
+            except ValueError:
+                self._send_json(400, {"detail": "Invalid max_bytes parameter."})
+                return
+
+        try:
+            ref, fd = self.server.storage.open_reference_for_read(ref_key)
+        except StorageError as exc:
+            self._send_storage_error(exc, "Unable to open reference file.")
+            return
+
+        truncated = False
+        try:
+            with os.fdopen(fd, "rb") as fh:
+                if max_bytes is not None:
+                    data = fh.read(max_bytes + 1)
+                    if len(data) > max_bytes:
+                        data = data[:max_bytes]
+                        truncated = True
+                else:
+                    data = fh.read()
+        except OSError:
+            self._send_json(500, {"detail": "Unable to read reference content."})
+            return
+
+        media_type = FORMAT_TO_MIME.get(ref.fmt, "application/octet-stream")
+        extra = {
+            "Content-Disposition": f'inline; filename="{ref.name}"',
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        }
+        if truncated:
+            extra["X-REFdeck-Truncated"] = "1"
+        self._send_bytes(200, data, media_type, head_only=head_only, extra_headers=extra)
+
+    def _handle_move(self) -> None:
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._send_json(400, {"detail": str(exc)})
+            return
+
+        ref_key = payload.get("ref_key") or payload.get("old_name")
+        target_group = payload.get("group", "")
+        if not isinstance(ref_key, str) or not isinstance(target_group, str):
+            self._send_json(400, {"detail": "'ref_key' and 'group' must be strings."})
+            return
+
+        try:
+            moved = self.server.storage.move_reference(ref_key, target_group)
+        except StorageError as exc:
+            self._send_storage_error(exc, "Unable to move reference.")
+            return
+
+        if self.server.on_rename is not None:
+            try:
+                self.server.on_rename(ref_key, moved)
+            except Exception:
+                pass
+        self._send_json(200, {"moved": _reference_to_dict(moved)})
+
     def _handle_rename(self) -> None:
         try:
             payload = self._read_json_body()
@@ -541,7 +657,7 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"detail": str(exc)})
             return
 
-        old_name = payload.get("old_name")
+        old_name = payload.get("old_name") or payload.get("ref_key")
         new_name = payload.get("new_name")
         if not isinstance(old_name, str) or not isinstance(new_name, str):
             self._send_json(400, {"detail": "Both 'old_name' and 'new_name' must be strings."})
@@ -549,26 +665,8 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
 
         try:
             renamed = self.server.storage.rename_reference(old_name, new_name)
-        except InvalidReferenceNameError as exc:
-            self._send_json(400, {"detail": str(exc)})
-            return
-        except ReferenceNotFoundError:
-            self._send_json(404, {"detail": "Reference file not found."})
-            return
-        except ReferenceConflictError as exc:
-            self._send_json(409, {"detail": str(exc)})
-            return
-        except StorageSecurityError as exc:
-            self._send_json(403, {"detail": str(exc)})
-            return
-        except StorageFullError:
-            self._send_json(507, {"detail": "Insufficient disk space while renaming."})
-            return
-        except StorageUnavailableError:
-            self._send_json(503, {"detail": "Storage directory unavailable."})
-            return
-        except StorageError:
-            self._send_json(500, {"detail": "Unable to rename reference."})
+        except StorageError as exc:
+            self._send_storage_error(exc, "Unable to rename reference.")
             return
 
         if self.server.on_rename is not None:
@@ -657,8 +755,23 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"detail": msg})
             return
 
+        query_params = parse_qs(urlsplit(self.path).query)
+        target_group = query_params.get("group", [""])[0]
+        dup_param = query_params.get("detect_duplicates", [""])[0].strip().lower()
+        detect_dupes: bool | None = None
+        if dup_param in ("1", "true", "on", "yes"):
+            detect_dupes = True
+        elif dup_param in ("0", "false", "off", "no"):
+            detect_dupes = False
+
         try:
-            result = self.server.uploader.process_parsed_parts(parts)
+            result = self.server.uploader.process_parsed_parts(
+                parts, group=target_group, detect_duplicates=detect_dupes
+            )
+        except InvalidReferenceNameError as exc:
+            self._notify_upload_errors([UploadItemError("request", str(exc), 400)])
+            self._send_json(400, {"detail": str(exc)})
+            return
         except UploadError as exc:
             self._notify_upload_errors([UploadItemError("request", str(exc), exc.status_code)])
             self._send_json(exc.status_code, {"detail": str(exc)})
@@ -668,13 +781,19 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
             try:
                 self.server.on_upload(result.uploaded)
             except Exception:
-                # Terminal/clipboard reporting failure must never fail an upload.
                 pass
 
         if result.errors:
             self._notify_upload_errors(result.errors)
 
         uploaded_payload = [_reference_to_dict(ref) for ref in result.uploaded]
+        duplicates_payload = [
+            {
+                "original_name": item.original_name,
+                "existing": _reference_to_dict(item.existing),
+            }
+            for item in result.duplicates
+        ]
         errors_payload = [
             {
                 "original_name": err.original_name,
@@ -684,7 +803,7 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
             for err in result.errors
         ]
 
-        if not result.uploaded and result.errors:
+        if not result.uploaded and not result.duplicates and result.errors:
             codes = {err.status_code for err in result.errors}
             status_code = next(iter(codes)) if len(codes) == 1 else 400
             self._send_json(
@@ -692,6 +811,7 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 {
                     "detail": result.errors[0].error,
                     "uploaded": [],
+                    "duplicates": [],
                     "errors": errors_payload,
                 },
             )
@@ -701,6 +821,7 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
             200,
             {
                 "uploaded": uploaded_payload,
+                "duplicates": duplicates_payload,
                 "errors": errors_payload,
             },
         )

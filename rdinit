@@ -394,7 +394,14 @@ fi
 
 CALLER_PWD="$(CDPATH= cd -P -- "$PWD" && pwd)"
 
-if [ "$PASSTHROUGH_VERSION" -eq 0 ] && [ "$FORCE_RUN" -eq 0 ] && [ "$CALLER_PWD" = "$REPO_DIR" ] && [ "$HAS_DIR_FLAG" -eq 0 ]; then
+IS_SUBCOMMAND=0
+case "${1:-}" in
+    serve|list|status|open|clean|doctor|config|version|rename|clip)
+        IS_SUBCOMMAND=1
+        ;;
+esac
+
+if [ "$IS_SUBCOMMAND" -eq 0 ] && [ "$PASSTHROUGH_VERSION" -eq 0 ] && [ "$FORCE_RUN" -eq 0 ] && [ "$CALLER_PWD" = "$REPO_DIR" ] && [ "$HAS_DIR_FLAG" -eq 0 ]; then
     printf 'REFdeck is ready!\n\n'
     printf '  Repo      %s\n' "$REPO_DIR"
     printf '  Bin dir   %s\n' "$BIN_DIR"
@@ -404,7 +411,7 @@ if [ "$PASSTHROUGH_VERSION" -eq 0 ] && [ "$FORCE_RUN" -eq 0 ] && [ "$CALLER_PWD"
 fi
 
 if [ "$USE_DIRECT" -eq 0 ] && [ -x "$VENV_DIR/bin/python" ]; then
-    if [ "$PASSTHROUGH_VERSION" -eq 0 ] && [ "$HAS_DIR_FLAG" -eq 0 ]; then
+    if [ "$IS_SUBCOMMAND" -eq 0 ] && [ "$PASSTHROUGH_VERSION" -eq 0 ] && [ "$HAS_DIR_FLAG" -eq 0 ]; then
         if [ "$#" -gt 0 ]; then
             exec "$VENV_DIR/bin/python" -m refdeck.cli --directory "$PWD" "$@"
         else
@@ -418,7 +425,7 @@ if [ "$USE_DIRECT" -eq 0 ] && [ -x "$VENV_DIR/bin/python" ]; then
     fi
 else
     export PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}"
-    if [ "$PASSTHROUGH_VERSION" -eq 0 ] && [ "$HAS_DIR_FLAG" -eq 0 ]; then
+    if [ "$IS_SUBCOMMAND" -eq 0 ] && [ "$PASSTHROUGH_VERSION" -eq 0 ] && [ "$HAS_DIR_FLAG" -eq 0 ]; then
         if [ "$#" -gt 0 ]; then
             exec "$ACTIVE_PYTHON" -m refdeck.cli --directory "$PWD" "$@"
         else
