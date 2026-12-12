@@ -4,8 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <meta id="theme-color-meta" name="theme-color" content="#faf8f3">
   <title>REFdeck</title>
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/theme.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -74,6 +77,7 @@
         <h1 class="hero-title">
           Save into <span class="hero-highlight" id="folder-highlight">refds/</span>
         </h1>
+        <p id="project-dir" class="hero-dir hidden"></p>
         <p class="hero-sub">
           <strong id="project-subtitle">Local workspace</strong> ·
           <span id="limits-info">Up to 15 MB · Rename: ON</span>
@@ -180,6 +184,18 @@
         <p class="muted-copy">Changes sync immediately with CLI settings.</p>
 
         <div class="config-list">
+          <div class="config-row">
+            <div class="config-meta">
+              <strong>Appearance</strong>
+              <span id="theme-mode-note">Following device/browser theme.</span>
+            </div>
+            <div id="theme-mode-group" class="segmented" role="group" aria-label="Color theme">
+              <button type="button" class="seg-btn theme-mode-btn" data-theme-mode="system" aria-pressed="true">System</button>
+              <button type="button" class="seg-btn theme-mode-btn" data-theme-mode="light" aria-pressed="false">Light</button>
+              <button type="button" class="seg-btn theme-mode-btn" data-theme-mode="dark" aria-pressed="false">Dark</button>
+            </div>
+          </div>
+
           <div class="config-row">
             <div class="config-meta">
               <strong>Smart Rename</strong>

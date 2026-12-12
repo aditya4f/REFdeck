@@ -59,6 +59,7 @@ DeleteCallback = Callable[[list[ReferenceFile]], Any]
 
 _ALLOWED_STATIC_ASSETS: dict[str, str] = {
     "style.css": "text/css; charset=utf-8",
+    "theme.js": "application/javascript; charset=utf-8",
     "app.js": "application/javascript; charset=utf-8",
 }
 

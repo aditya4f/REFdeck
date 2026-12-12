@@ -13,8 +13,11 @@
   const tokenForm = document.getElementById("token-form");
   const tokenInput = document.getElementById("token-input");
   const folderHighlight = document.getElementById("folder-highlight");
+  const projectDirEl = document.getElementById("project-dir");
   const projectSubtitle = document.getElementById("project-subtitle");
   const limitsInfo = document.getElementById("limits-info");
+  const themeModeButtons = Array.from(document.querySelectorAll(".theme-mode-btn"));
+  const themeModeNote = document.getElementById("theme-mode-note");
 
   const dropZone = document.getElementById("drop-zone");
   const uploadGroupRow = document.getElementById("upload-group-row");
@@ -111,8 +114,63 @@
     }
   }
 
-  function applyTheme(dark) {
-    document.body.classList.toggle("theme-dark", dark);
+  function renderThemeIcon(mode, resolved) {
+    const svg = themeToggle.querySelector("svg");
+    if (!svg) return;
+    svg.textContent = "";
+    const ns = "http://www.w3.org/2000/svg";
+    if (mode === "system") {
+      const rect = document.createElementNS(ns, "rect");
+      rect.setAttribute("x", "3");
+      rect.setAttribute("y", "4");
+      rect.setAttribute("width", "18");
+      rect.setAttribute("height", "12");
+      rect.setAttribute("rx", "2");
+      const stand = document.createElementNS(ns, "path");
+      stand.setAttribute("d", "M8 20h8M12 16v4");
+      svg.appendChild(rect);
+      svg.appendChild(stand);
+    } else if (resolved === "dark") {
+      const moon = document.createElementNS(ns, "path");
+      moon.setAttribute("d", "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z");
+      svg.appendChild(moon);
+    } else {
+      const sun = document.createElementNS(ns, "circle");
+      sun.setAttribute("cx", "12");
+      sun.setAttribute("cy", "12");
+      sun.setAttribute("r", "4");
+      const rays = document.createElementNS(ns, "path");
+      rays.setAttribute(
+        "d",
+        "M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"
+      );
+      svg.appendChild(sun);
+      svg.appendChild(rays);
+    }
+  }
+
+  function syncThemeUI(state) {
+    const info = state || (window.REFdeckTheme ? window.REFdeckTheme.getState() : { mode: "system", resolved: "light" });
+    const resolvedLabel = info.resolved === "dark" ? "Dark" : "Light";
+    const label =
+      info.mode === "system"
+        ? "Theme: System (" + resolvedLabel + ")"
+        : "Theme: " + (info.mode === "dark" ? "Dark" : "Light");
+    themeToggle.title = label;
+    themeToggle.setAttribute("aria-label", label);
+    renderThemeIcon(info.mode, info.resolved);
+
+    if (themeModeNote) {
+      themeModeNote.textContent =
+        info.mode === "system"
+          ? "Following device/browser preference (" + resolvedLabel + ")."
+          : "Manual " + info.mode + " mode saved across sessions.";
+    }
+    for (const btn of themeModeButtons) {
+      const active = btn.dataset.themeMode === info.mode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    }
   }
 
   function switchTab(tabName) {
@@ -174,6 +232,16 @@
     return { stem: name.slice(0, dotIdx), ext: name.slice(dotIdx) };
   }
 
+  function handleUnauthorized() {
+    storeSessionToken("");
+    setStatus("Auth required", "error");
+    authCard.classList.remove("hidden");
+    if (projectDirEl) {
+      projectDirEl.textContent = "";
+      projectDirEl.classList.add("hidden");
+    }
+  }
+
   async function apiRequest(path, options) {
     const opts = Object.assign({}, options || {});
     opts.headers = Object.assign({ "X-REFdeck-Token": sessionToken }, opts.headers || {});
@@ -196,9 +264,7 @@
     }
 
     if (response.status === 401) {
-      storeSessionToken("");
-      setStatus("Auth required", "error");
-      authCard.classList.remove("hidden");
+      handleUnauthorized();
     }
 
     if (!response.ok) {
@@ -909,9 +975,7 @@
       }
 
       if (xhr.status === 401) {
-        storeSessionToken("");
-        setStatus("Auth required", "error");
-        authCard.classList.remove("hidden");
+        handleUnauthorized();
       }
 
       if (xhr.status >= 200 && xhr.status < 300 && payload) {
@@ -1129,6 +1193,15 @@
       if (session.project_name) {
         projectSubtitle.textContent = session.project_name;
       }
+      if (projectDirEl) {
+        if (session.project_dir) {
+          projectDirEl.textContent = "dir: " + session.project_dir;
+          projectDirEl.classList.remove("hidden");
+        } else {
+          projectDirEl.textContent = "";
+          projectDirEl.classList.add("hidden");
+        }
+      }
       if (session.storage_dir_name) {
         folderHighlight.textContent = session.storage_dir_name + "/";
       }
@@ -1151,18 +1224,23 @@
   }
 
   themeToggle.addEventListener("click", () => {
-    const nextDark = !document.body.classList.contains("theme-dark");
-    applyTheme(nextDark);
-    try {
-      window.sessionStorage.setItem("refdeck_dark", nextDark ? "1" : "0");
-    } catch (_) {}
+    if (window.REFdeckTheme) {
+      syncThemeUI(window.REFdeckTheme.cycleMode());
+    }
   });
 
-  try {
-    if (window.sessionStorage.getItem("refdeck_dark") === "1") {
-      applyTheme(true);
-    }
-  } catch (_) {}
+  for (const btn of themeModeButtons) {
+    btn.addEventListener("click", () => {
+      if (window.REFdeckTheme && btn.dataset.themeMode) {
+        syncThemeUI(window.REFdeckTheme.setMode(btn.dataset.themeMode));
+      }
+    });
+  }
+
+  if (window.REFdeckTheme) {
+    syncThemeUI(window.REFdeckTheme.getState());
+    window.REFdeckTheme.subscribe(syncThemeUI);
+  }
 
   tabUploads.addEventListener("click", () => switchTab("uploads"));
   tabSettings.addEventListener("click", () => switchTab("settings"));

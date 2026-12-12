@@ -1,320 +1,674 @@
 # REFdeck
 
-**REFdeck** is a lightweight, security-focused, local-first CLI utility for uploading reference images, documents, vector diagrams, and ZIP reference bundles directly into a coding project.
+**REFdeck** is a lightweight, local-first CLI utility for uploading screenshots, images, vector diagrams, documents, and ZIP reference bundles into a coding project's local reference directory.
 
-It is built for developers working with terminal AI coding agents on **Termux / Android**, mobile browsers, **remote SSH sessions**, Linux, macOS, and Windows—where finding, naming, organizing, and sharing project reference paths should take seconds instead of manual file juggling.
+It is built for developers working with terminal AI coding agents on **Termux / Android**, mobile browsers, and **remote SSH sessions**, as well as Linux, macOS, and Windows desktops—eliminating manual file transfers across storage folders while keeping files completely local and `.gitignore`-safe.
+
+---
+
+## Table of Contents
+
+- [Why REFdeck Exists](#why-refdeck-exists)
+- [Key Features](#key-features)
+- [Supported Platforms & Verification Status](#supported-platforms--verification-status)
+- [Installation](#installation)
+  - [Android / Termux (Recommended with `rdinit`)](#android--termux-recommended-with-rdinit)
+  - [Linux](#linux)
+  - [macOS](#macos)
+  - [Windows](#windows)
+  - [Verifying Installation](#verifying-installation)
+  - [Updating & Uninstalling](#updating--uninstalling)
+- [Workflow & Usage](#workflow--usage)
+  - [Remote SSH Workflow](#remote-ssh-workflow)
+  - [Web Interface](#web-interface)
+  - [Reference Naming, Groups & Management](#reference-naming-groups--management)
+  - [Clipboard & Browser Integration](#clipboard--browser-integration)
+- [CLI Reference](#cli-reference)
+  - [`refdeck` (`serve`)](#refdeck-serve)
+  - [`refdeck status`](#refdeck-status)
+  - [`refdeck open`](#refdeck-open)
+  - [`refdeck doctor`](#refdeck-doctor)
+  - [`refdeck list` / `rdlist`](#refdeck-list--rdlist)
+  - [`refdeck clip` / `rdclip`](#refdeck-clip--rdclip)
+  - [`refdeck clean` / `rdclean`](#refdeck-clean--rdclean)
+  - [`refdeck rename` / `rdrename`](#refdeck-rename--rdrename)
+  - [`refdeck config` / `rdconfig`](#refdeck-config--rdconfig)
+  - [`refdeck version`](#refdeck-version)
+  - [`rdinit` (POSIX / Termux Bootstrapper)](#rdinit-posix--termux-bootstrapper)
+- [Configuration & Storage](#configuration--storage)
+  - [User Settings (`settings.json`)](#user-settings-settingsjson)
+  - [Custom CLI Commands (`commands.toml`)](#custom-cli-commands-commandstoml)
+  - [Environment Variables](#environment-variables)
+  - [Storage Layout, Temps & `.gitignore`](#storage-layout-temps--gitignore)
+- [Supported File Formats & Upload Limits](#supported-file-formats--upload-limits)
+- [Security & Privacy Model](#security--privacy-model)
+- [Troubleshooting](#troubleshooting)
+- [Project Information](#project-information)
 
 ---
 
 ## Why REFdeck Exists
 
-When sharing screenshots, diagrams, specs, or logs with terminal AI coding agents:
+Sharing screenshots, design mockups, logs, or specs with terminal AI coding agents typically requires moving files out of phone galleries or download directories, committing or cleaning up filenames manually, and typing long paths over small keyboards or SSH.
 
-1. Files sit in phone galleries, camera folders, or remote desktop downloads.
-2. Manually moving assets into a repository risks accidental Git commits or broken relative paths.
-3. Typing long filenames repeatedly slows down Termux and SSH workflows.
+REFdeck turns that into a single local loop:
 
-REFdeck streamlines the loop:
+1. Run `refdeck` inside any project directory.
+2. Open the local `http://127.0.0.1:<PORT>/?token=...` URL in your browser.
+3. Select files from your phone gallery/camera, drag and drop, or paste (`Ctrl+V`).
+4. REFdeck validates file contents, saves them atomically under `refds/`, ensures `.gitignore` excludes `refds/`, prints ready-to-copy paths in the terminal, and copies them to your system clipboard when available.
 
-1. Run `refdeck` inside your project folder.
-2. Open the local upload URL (or forwarded SSH port) in any mobile or desktop browser.
-3. Select files from your gallery/camera, drop files, paste screenshots (`Ctrl+V`), or upload a ZIP bundle.
-4. REFdeck validates actual file contents, saves them atomically under `refds/` (or your configured storage folder), keeps `.gitignore` up to date, prints paths in your terminal, and copies them to the clipboard when available.
-
-REFdeck is a standalone local CLI tool—not a cloud service, database, account system, or agent plugin. Uploaded files stay completely on your machine without cloud transfers or background re-encoding.
+REFdeck is a standalone local CLI tool—not a cloud service, background daemon, database, or agent-specific plugin. Uploaded files stay on your machine without cloud transfers or format conversion.
 
 ---
 
-## Features
+## Key Features
 
-- **Zero mandatory runtime dependencies**: Built on Python 3.10+ standard library modules (`http.server`, `argparse`, `zlib`, `xml.etree.ElementTree`, `zipfile`, `pathlib`, `secrets`, `hmac`) and packaged with `flit_core`. No FastAPI, Pydantic, Rust compilation, or Node build pipeline is required.
-- **Multi-format support with binary/structural verification**:
-  - Raster images: `PNG`, `JPG/JPEG`, `WEBP`, `GIF`, `BMP`
-  - Vector & documents: sanitized `SVG`, structural `PDF`, strict UTF-8 `TXT` and `MD`
-  - Reference bundles: safely bounded `ZIP` archive collections
-- **Reference management**: List, filter by group, search by substring, sort (`newest`, `oldest`, `name`), preview safely inside the browser modal, rename inline (preserving verified extension), move between logical groups (`refds/<group>/...`), or delete cleanly.
-- **Sequential & smart filename preservation**: When `rename_enabled` is `ON`, generic phone/screenshot names (`IMG_20261211_143012.jpg`, `Screenshot_...png`) receive the lowest available `refN.<ext>` slot while meaningful names (`desktop_ui.png`) are preserved. Deleting or renaming an older reference frees its `refN` slot without ever silently renaming other references.
-- **Optional SHA-256 duplicate detection**: When `detect_duplicates` is `ON` (globally or per upload), exact content duplicates are detected before committing and the existing reference is returned instead of creating redundant copies.
-- **Path-copying formats**: Copy or print paths as **absolute paths** (`abs`), **project-relative paths** (`rel`), or **Markdown links/images** (`md`) in both Web UI and CLI.
-- **Session & storage resilience**: Tracks per-project active sessions in `0o600` session files, prevents accidental duplicate server instances (`--force` to override), auto-recovers stale session records, sweeps abandoned `.refdeck_tmp_*` staging files, and configures storage folder names (`storage_dir` / `-s`).
-- **Mobile-first Web UI**: Native multi-file picker (**Choose Files**), camera capture (**Camera**), drag-and-drop, clipboard paste, optional group assignment, per-file upload queue with live progress/retry/cancel, safe preview modal, and synced Settings tab.
-- **Built-in diagnostics (`refdeck doctor`)**: Checks Python runtime, `refdeck` packaging, project & storage permissions, `.gitignore`, clipboard tools, browser launcher availability, and active/stale sessions.
-- **Centralized configurable CLI commands (`commands.toml`)**: Customize command names and aliases without editing Python source code.
+- **Zero mandatory runtime dependencies**: Uses Python 3.10+ standard library modules (`http.server`, `argparse`, `zlib`, `xml.etree.ElementTree`, `zipfile`, `pathlib`, `secrets`, `hmac`) packaged with `flit_core>=3.4`. No FastAPI, Pydantic, Rust toolchain, or Node build step required.
+- **Multi-format uploads with content verification**: Supports `PNG`, `JPG`/`JPEG`, `WEBP`, `GIF`, `BMP`, sanitized `SVG`, structural `PDF`, strict UTF-8 `TXT`/`MD`, and safely bounded `ZIP` collections.
+- **Sequential & smart automatic naming**: Saves generic camera/screenshot names (`IMG_...`, `Screenshot_...`, random hex/UUIDs) into the lowest unused `refN.<ext>` slot while keeping meaningful filenames (`desktop_ui.png`) when `rename_enabled` is `ON`. Deleting or renaming a file never renumbers existing files.
+- **Groups, search, sorting & inline management**: Organize files into single-level group folders (`refds/<group>/...`), filter by group or substring, sort (`default`, `newest`, `oldest`, `name`), preview safely inside a modal, rename inline (preserving extension), move across groups, or delete cleanly.
+- **Optional SHA-256 deduplication**: Detect exact duplicate file contents before saving (`detect_duplicates`) and return the existing reference path.
+- **Multiple path copy formats**: Copy or print paths as absolute (`abs`), project-relative (`rel`), or Markdown (`md`) links from both Web UI and CLI.
+- **Mobile-first Web UI with full-page dark mode**: Native multi-file picker, mobile camera capture (`capture="environment"`), individual upload queue with progress/cancel/retry, zero-flash automatic system theme detection (`prefers-color-scheme`) with persistent `System`/`Light`/`Dark` overrides, and live authenticated project directory display (`dir: ...`).
+- **Session lifecycle & diagnostics**: `0o600` per-project session tracking prevents accidental duplicate server instances (`--force` to override), auto-cleans stale crashed records, and ships `refdeck doctor` for instant environment checks.
+- **Centralized configurable commands (`commands.toml`)**: Rename CLI commands or add aliases without editing source code.
 
 ---
 
-## Supported File Formats
+## Supported Platforms & Verification Status
 
-REFdeck determines file format from actual binary signatures and structural parsing—never from client filenames or HTTP `Content-Type` headers.
+Requires **Python 3.10+** (`pyproject.toml` targets Python `3.10` through `3.14`).
 
-| Category | Formats | Verification & Safety Rules |
+| Platform | Verification Status | Notes |
 | --- | --- | --- |
-| **Raster images** | `PNG` (`.png`), `JPEG/JPG` (`.jpg`), `WEBP` (`.webp`), `GIF` (`.gif`), `BMP` (`.bmp`) | Signature check, dimension bounds (`16384x16384`), pixel cap (`90,000,000` MP total, supporting modern 48–64 MP phone photos), PNG chunk CRC & bounded `zlib` scanline streaming, JPEG marker framing, WEBP `VP8`/`VP8L`/`VP8X`/`ANMF` checks, GIF block/frame limits, DIB checks. Optional Pillow pass (`pip install ".[pillow]"`) turns `DecompressionBombWarning` into rejection. |
-| **Vector graphics** | `SVG` (`.svg`) | Size cap (`2 MB` default), well-formed UTF-8 XML root `<svg>` (up to `10,000` elements), rejects `<!DOCTYPE>` / `<!ENTITY>` (XXE protection), `<script>`, `<foreignObject>`, `on*` event attributes, `javascript:` / `vbscript:` / active `data:` URIs, and external `http(s):` CSS `url(...)` references. |
-| **Documents** | `PDF` (`.pdf`), `TXT` (`.txt`), `MD` (`.md`) | PDF validates `%PDF-1.` / `%PDF-2.` header, rejects active `/JavaScript` / `/JS` / `/Launch` / `/RichMedia` / `/EmbeddedFile` tags, verifies `%%EOF` trailer and stream bounds. TXT/MD enforce strict UTF-8 decoding with control/NUL-byte rejection. |
-| **ZIP collections** | `ZIP` (`.zip`) | Validates each entry conservatively without shell extraction or nested directories: rejects encrypted archives, ZIP symlinks, traversal/absolute entry paths, `compress_size == 0` anomalies, nested ZIPs, > `25` entries, > single-file limit, or > `50 MB` cumulative decompressed payload; validates every extracted member independently before atomic commit. Non-ZIP archives (`RAR`, `7Z`, `TAR`, `GZIP`, `BZIP2`, `XZ`, `ZSTD`, `CAB`) are explicitly rejected (`415`). |
+| **Android / Termux (`aarch64`)** | **Tested directly** | Python `3.14.10` `.venv`, wheel build/install, `rdinit`, CLI commands, `refdeck doctor`, `/sdcard` & `$HOME` storage, and real device screenshots/camera uploads verified. Live Chromium/Brave touch UI was checked via HTTP client + `node` DOM/VM tests rather than manual screen taps here. |
+| **Linux (`aarch64`)** | **Tested directly** | Full automated `pytest` suite (`125` tests) run on Python `3.14.4` (both with Pillow and mocked without Pillow / without `os.link`). |
+| **macOS** | **Expected to work (untested on hardware)** | Standard library HTTP/path handling and `pbcopy` integration are implemented cleanly; `pbcopy` fallback is unit-tested via mocks only. |
+| **Windows** | **Expected to work (untested on hardware)** | Windows path validation, `SO_EXCLUSIVEADDRUSE`, OpenProcess PID checks, `clip.exe`/PowerShell clipboard, `.cmd` shims, and `%APPDATA%` config paths are implemented and covered via mocked unit tests; native Windows PowerShell/CMD execution was not run interactively here. |
 
 ---
 
-## Installation & Global Usage
+## Installation
 
-Requires **Python 3.10+** (tested through Python 3.14).
+### Prerequisites
 
-### Global or User-Level Installation (`pip`)
+- **Python 3.10 or newer** (`python --version` or `python3 --version`)
+- **`pip`** (or Python `venv` + `ensurepip`)
+- **`git`** (to clone from GitHub)
+
+### Android / Termux (Recommended with `rdinit`)
+
+Install Python and optional Termux API utilities (needed for `termux-clipboard-set` and `termux-open-url`), then grant storage access if working inside shared Android storage:
 
 ```bash
-git clone https://github.com/aditya4f/REFdeck REFdeck
+pkg update
+pkg install python git termux-api
+termux-setup-storage
+```
+
+Clone the repository and bootstrap REFdeck with `rdinit`. `rdinit` creates an isolated `.venv` (or automatically falls back to direct Python mode if `venv`/`pip` cannot be built), installs `refdeck`, and links all commands into `$PREFIX/bin` (or `~/.local/bin` if `$PREFIX` is unset):
+
+```bash
+git clone https://github.com/aditya4f/REFdeck.git
+./REFdeck/rdinit --install-only
+```
+
+Or install manually with `pip`:
+
+```bash
+git clone https://github.com/aditya4f/REFdeck.git
 cd REFdeck
 python -m pip install --user .
 ```
 
-Or install editably inside a virtual environment:
+> **Termux tip**: Working inside `$HOME` (e.g., `~/projects/my-app`) is faster and avoids Android scoped-storage permission quirks on `/sdcard`, though both locations work.
+
+---
+
+### Linux
 
 ```bash
-python -m pip install -e .
+git clone https://github.com/aditya4f/REFdeck.git
+cd REFdeck
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
 ```
 
-Optional strict Pillow verification backend:
+For user-global CLI availability without activating a virtual environment each time, use either:
+
+```bash
+./REFdeck/rdinit --install-only
+```
+
+or user-site installation (ensure `~/.local/bin` is on your `PATH`):
+
+```bash
+python3 -m pip install --user .
+```
+
+Optional Linux desktop clipboard utilities (`wl-copy` on Wayland, `xclip` or `xsel` on X11) can be installed via your distro package manager (for example `sudo apt install wl-clipboard xclip`).
+
+---
+
+### macOS
+
+```bash
+git clone https://github.com/aditya4f/REFdeck.git
+cd REFdeck
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+```
+
+Or bootstrap globally into `~/.local/bin` via `./REFdeck/rdinit --install-only`, or install for your user (`python3 -m pip install --user .`). Clipboard copying uses macOS's built-in `pbcopy`.
+
+---
+
+### Windows
+
+Using **PowerShell** or **Command Prompt** (with Python 3.10+ checked on `PATH`):
+
+```powershell
+git clone https://github.com/aditya4f/REFdeck.git
+cd REFdeck
+py -m pip install --user .
+```
+
+Or inside a dedicated virtual environment:
+
+```powershell
+git clone https://github.com/aditya4f/REFdeck.git
+cd REFdeck
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+py -m pip install .
+```
+
+Make sure your Python `Scripts` directory (for example `%APPDATA%\Python\Python3xx\Scripts` or `.venv\Scripts`) is on `PATH`. Note that `rdinit` is a POSIX `sh` script intended for Termux/Linux/macOS; on Windows, use `pip install` and `refdeck config commands --install` directly.
+
+---
+
+### Optional Pillow Verification Backend
+
+REFdeck validates all raster images (`PNG`, `JPEG`, `WEBP`, `GIF`, `BMP`) using pure-Python structural parsers by default. To enable an additional strict `Pillow` (`>=10.0.0`) decode pass (useful on desktop/standard Linux environments; requires image native build headers if no wheel exists for your architecture):
 
 ```bash
 python -m pip install ".[pillow]"
 ```
 
-After installation, Python registers console scripts (`refdeck`, `rdrename`, `rdlist`, `rdclean`, `rdconfig`, `rdclip`) in your scripts directory:
-
-- **Linux / macOS / Termux user install**: `~/.local/bin` or `$PREFIX/bin`
-- **Windows**: `<PythonRoot>\Scripts` or `%APPDATA%\Python\Python3XX\Scripts`
-
-All CLI subcommands can also run through the single `refdeck` entry point (for example `refdeck list`, `refdeck status`, `refdeck doctor`).
-
 ---
 
-### Termux / Android Setup (Primary Target)
-
-Install Python and optional Termux API utilities:
+### Verifying Installation
 
 ```bash
-pkg update
-pkg install python termux-api
-termux-setup-storage
-```
-
-Clone and bootstrap with `rdinit` (automatically creates/repairs `.venv`, falls back to direct Python mode if `venv` is unavailable, installs REFdeck, and links commands into `$PREFIX/bin` or `~/.local/bin`):
-
-```bash
-git clone https://github.com/aditya4f/REFdeck REFdeck
-./REFdeck/rdinit --install-only
-```
-
-Then run inside any project folder:
-
-```bash
-cd ~/projects/my-app
-refdeck
-```
-
-When `termux-open-url` and `termux-clipboard-set` are installed, REFdeck attempts to launch the mobile browser and copy uploaded paths automatically. You can verify Android setup anytime with:
-
-```bash
+refdeck --version
 refdeck doctor
 ```
 
-Notes for Termux / Android:
-
-- Avoid relying on `/sdcard` symlinks if Android scoped storage restricts permissions; running inside `$HOME` (`~/projects/...`) is recommended.
-- Some Android browsers (such as Brave or Chrome) treat `http://127.0.0.1:PORT/?token=...` as a fresh top-level navigation with `Sec-Fetch-Site: none`; REFdeck allows initial GET navigation cleanly while enforcing strict same-origin Fetch Metadata checks on all API calls.
-
-### Linux and macOS Setup
-
-```bash
-git clone https://github.com/aditya4f/REFdeck REFdeck
-cd REFdeck
-python3 -m pip install --user .
-```
-
-Or bootstrap with `./REFdeck/rdinit --install-only` to isolate packages inside `REFdeck/.venv` and symlink executables into `~/.local/bin`.
-
-### Windows Setup
-
-Using PowerShell or Command Prompt (Python 3.10+ on `PATH`):
-
-```powershell
-git clone https://github.com/aditya4f/REFdeck REFdeck
-cd REFdeck
-py -m pip install --user .
-```
-
-Ensure `<PythonRoot>\Scripts` (or `%APPDATA%\Python\Python3XX\Scripts`) is on `PATH`, then launch from any project folder:
-
-```powershell
-cd C:\Projects\my-app
-refdeck
-```
-
-`rdinit` is a POSIX `sh` script; on Windows, use `pip install` and `refdeck config commands --install` (`rdconfig commands --install`) to install `.cmd` wrappers.
-
-> **Verification note on platforms**: Automated `pytest` verification ran on Linux ARM64 (Python 3.14.4 with Pillow, plus mocked missing-Pillow and missing-hardlink runs) and native Termux Python 3.14.10. Native Windows desktop CMD/PowerShell, macOS desktop hardware, and live interactive touch gestures on physical Android browsers were not executed directly in this environment; Windows path/process/clipboard/shim behaviors are exercised via unit tests with mocks.
-
-### Remote SSH Usage
-
-Run REFdeck bound to remote localhost only (`127.0.0.1`) and forward the chosen port over SSH:
-
-```bash
-# On remote host inside your project:
-refdeck --no-browser --port 8765
-
-# In a local terminal:
-ssh -L 8765:127.0.0.1:8765 user@remote-host
-```
-
-Open the printed `http://127.0.0.1:8765/?token=...` URL in your local browser. REFdeck automatically skips browser launch when `SSH_CONNECTION`, `SSH_CLIENT`, or `SSH_TTY` is set.
+A healthy `refdeck doctor` output confirms Python version, command configuration, project writability, loopback bind capability, clipboard availability, and browser integration.
 
 ---
 
-## CLI Commands
+### Updating & Uninstalling
 
-Every command respects `NO_COLOR`, `TERM=dumb`, narrow terminal widths, and suppresses tracebacks unless `-v` / `--verbose` is passed.
-
-### Core `refdeck` Subcommands
+**Update from a cloned checkout:**
 
 ```bash
-refdeck [serve] [-p PORT] [-d DIR] [-s NAME] [--no-browser] [--force] [-v] [-V]
+cd REFdeck
+git pull
+./rdinit --update          # Termux/Linux/macOS with rdinit
+# or with pip:
+python -m pip install --upgrade .
 ```
 
-Starts the upload server bound to `127.0.0.1`. Blocks starting a second instance for the same project unless `--force` is passed.
-
-Examples:
+**Uninstall:**
 
 ```bash
-refdeck                         # Start in current directory, auto-assign port
+python -m pip uninstall refdeck
+```
+
+If you used `rdinit --install-only` or `rdconfig commands --install`, you may also remove the wrapper links (`refdeck`, `rdinit`, `rdrename`, `rdlist`, `rdclean`, `rdconfig`, `rdclip`) from `~/.local/bin` or `$PREFIX/bin` and delete your user settings directory (`~/.config/refdeck` on POSIX/Termux or `%APPDATA%\refdeck` on Windows).
+
+---
+
+## Workflow & Usage
+
+Start REFdeck inside any project directory:
+
+```bash
+cd /path/to/your/project
+refdeck
+```
+
+Startup prints:
+
+```text
+REFdeck v0.1.0
+
+  Project     /path/to/your/project
+  Storage     /path/to/your/project/refds/
+  Server      http://127.0.0.1:44459
+  Status      running
+
+  Upload URL:
+    http://127.0.0.1:44459/?token=<256-bit-session-token>
+
+  Browser     opened automatically
+
+Press Ctrl+C to stop.
+```
+
+Upload files through the browser; REFdeck immediately prints each saved absolute path in the terminal and copies it to the system clipboard when `auto_clipboard` is `ON`. Press `Ctrl+C` (or send `SIGTERM`) to shut down cleanly and delete temporary staging files and the active session record.
+
+### Remote SSH Workflow
+
+On the remote server (inside your project):
+
+```bash
+refdeck --no-browser --port 8765
+```
+
+Note: REFdeck automatically suppresses automatic browser opening whenever `SSH_CONNECTION`, `SSH_CLIENT`, or `SSH_TTY` is detected in the environment.
+
+In a local terminal, forward the port exclusively over SSH:
+
+```bash
+ssh -L 8765:127.0.0.1:8765 user@remote-host
+```
+
+Open the printed `http://127.0.0.1:8765/?token=...` URL in your local browser.
+
+### Web Interface
+
+1. **Authentication**: Opening `http://127.0.0.1:PORT/?token=...` authenticates immediately and replaces the query string with `/#token=...` plus a per-port `sessionStorage` fallback so background reloads on mobile Android do not lose the active session. If accessed without a token, a **Session Token Required** card lets you paste the token manually.
+2. **Project & Storage Header**: Displays `Save into refds/` (or your active `storage_dir`) along with `dir: /path/to/your/project`, project name, current upload limit, and active smart-rename/dedup flags.
+3. **Uploading Files**:
+   - Optionally enter or pick a single-level **Group** (e.g., `ui`, `docs`, `api`; leave blank for root `refds/`).
+   - Pick files via **Choose Files** (multi-select), **Camera** (Android/mobile back camera capture via `capture="environment"`), drag-and-drop, or clipboard paste (`Ctrl+V` when not focused in a text input).
+   - **Upload Queue** tracks each file independently with animated progress, **Cancel**, and **Retry** controls.
+4. **Managing References**:
+   - Filter stored references via **Search filename...** (matches filename, `group/name`, or format), **Filter by group** (`All groups`, `default`, or group names), and **Sort** (`Newest`, `Oldest`, `Filename`).
+   - Click any filename or **Preview** to open the safe preview modal (images and SVGs render via authenticated `blob:` URLs, `TXT`/`MD` files display escaped text up to `256 KB`, and `PDF` files offer a local blob download/open link).
+   - Copy paths per item (**Abs**, **Rel**, **MD**) or copy every listed absolute path with **Copy All Paths**.
+   - Click **Rename** to change the filename stem while keeping the validated extension, **Move** to switch logical groups without renaming existing files, or **Delete** to remove an individual file.
+5. **Settings & Theme**:
+   - Switch to the **Settings** tab to configure **Appearance** (`System` | `Light` | `Dark`), toggle **Smart Rename**, **Duplicate Check (SHA-256)**, **Auto Clipboard**, **Auto .gitignore**, **Auto-Open Browser**, adjust **Storage Folder**, **Max File Size (MB)**, and **Max Files / Upload**, reset defaults, manually **Sync .gitignore**, **Clear All References** (2-step click confirmation), or copy configured CLI commands.
+   - Header theme button cycles modes (`System` -> opposite of resolved -> alternate -> `System`), persists in `localStorage`, follows `prefers-color-scheme` changes automatically in `System` mode, and renders full-page dark mode before first paint with no theme flash.
+
+### Reference Naming, Groups & Management
+
+- **Smart Rename (`rename_enabled = ON`, default)**:
+  - Random/generic names (such as `IMG_20261212_120000.png`, `Screenshot_2026-12-12.jpg`, `PXL_...`, `WA0001.jpg`, UUIDs, hex hashes, or purely numeric stems) automatically receive sequential names `ref1.<ext>`, `ref2.<ext>`, using the **lowest unused positive integer** inside the target directory (`refds/` or `refds/<group>/`).
+  - Meaningful filenames (such as `desktop_ui.png` or `architecture_notes.md`) are sanitized to safe characters (`[A-Za-z0-9_-]`) and kept. Collisions get numeric suffixes (`_2`, `_3`, ...).
+- **Smart Rename `OFF` (`rdrename OFF`)**: All valid sanitized stems are preserved rather than converted to `refN`.
+- **Immutability of existing files**: Deleting or renaming `ref2.png` leaves `ref3.png` untouched and frees slot `2` for the next sequential upload.
+
+### Clipboard & Browser Integration
+
+- **Clipboard backends** (checked in order):
+  1. `termux-clipboard-set` (Termux / Android, requires `termux-api`)
+  2. `pbcopy` (macOS)
+  3. `clip` (UTF-16LE BOM) then PowerShell `Set-Clipboard` (Windows)
+  4. `wl-copy` when `WAYLAND_DISPLAY` is set, then `xclip -selection clipboard` or `xsel --clipboard --input` when `DISPLAY` is set (Linux/BSD)
+- Clipboard failure never aborts uploads or CLI commands; paths always print to stdout as a fallback.
+- **Browser launch**: Calls `termux-open-url` first when installed, then Python's `webbrowser.open(url, new=2)`. Disabled under SSH, when `--no-browser` is passed, or when `open_browser_default` is `OFF`.
+
+---
+
+## CLI Reference
+
+REFdeck exposes both unified `refdeck <subcommand>` invocations and standalone shortcut scripts (`rdrename`, `rdlist`, `rdclean`, `rdconfig`, `rdclip`), all customizable via `commands.toml`.
+
+> Note: When calling subcommands through `refdeck`, place the subcommand first (`refdeck list -d /path`, not `refdeck -d /path list`). All commands respect `NO_COLOR`, `TERM=dumb`, narrow terminal widths, and suppress stack traces unless `-v` / `--verbose` is passed.
+
+### `refdeck` (`serve`)
+
+Start the local HTTP upload server for a project directory.
+
+**Syntax:**
+
+```text
+refdeck [serve] [-h] [-p PORT] [--no-browser] [-d DIRECTORY] [-s STORAGE] [--force] [-v] [-V]
+```
+
+**Options:**
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-p`, `--port PORT` | Automatic | TCP port (`1`–`65535`) on `127.0.0.1`. Errors clearly on `EADDRINUSE` / `EACCES`. |
+| `--no-browser` | `False` | Do not launch a browser automatically on startup. |
+| `-d`, `--directory DIRECTORY` | Current directory | Target project directory. |
+| `-s`, `--storage STORAGE` | Configured `storage_dir` (`refds`) | Override storage folder name inside project. |
+| `--force` | `False` | Start even if an active session already exists for this project. |
+| `-v`, `--verbose` | `False` | Display active limits (`max_mb`, batch cap, rename/dedup state) and full tracebacks on unexpected errors. |
+| `-V`, `--version` | — | Print `REFdeck v0.1.0` and exit. |
+
+**Examples:**
+
+```bash
+refdeck
 refdeck --port 8765 --no-browser
-refdeck -d ~/app -s assets      # Serve custom directory and 'assets/' storage folder
-refdeck version -v              # Show version, Python version, and platform
+refdeck -d ~/projects/webapp -s assets --force
 ```
 
-#### `refdeck status`
+---
 
-Show project path, storage folder count, and active (or auto-cleaned stale) server state.
+### `refdeck status`
+
+Display project directory, storage initialization/reference count/groups, and active server session status (auto-cleaning stale session files left by crashed processes).
+
+**Syntax:**
+
+```text
+refdeck status [-h] [-d DIRECTORY] [-s STORAGE] [--json] [-v]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-d`, `--directory DIRECTORY` | Current directory | Project directory to inspect. |
+| `-s`, `--storage STORAGE` | Configured `storage_dir` | Storage folder name override. |
+| `--json` | `False` | Output structured JSON (omits session auth tokens). |
+| `-v`, `--verbose` | `False` | Reserved verbosity flag accepted by parser. |
+
+**Examples:**
 
 ```bash
 refdeck status
 refdeck status --json
-refdeck status -d ~/my-project -s refds -v
+refdeck status -d ~/projects/webapp -s assets
 ```
-
-#### `refdeck open`
-
-Re-open an active running server session's authenticated upload URL in the browser.
-
-```bash
-refdeck open
-refdeck open -d ~/my-project
-```
-
-#### `refdeck doctor`
-
-Diagnose Python version, installation/packaging, project directory writability, storage permissions, abandoned temps, `.gitignore`, clipboard backend, browser launcher, and server session records. Exits `0` if healthy or `1` if any `fail` check occurs.
-
-```bash
-refdeck doctor
-refdeck doctor --json
-refdeck doctor -d ~/my-project -s refds -v
-```
-
-#### `refdeck list` (alias command: `rdlist`)
-
-List managed references with group filtering, search, sorting, JSON output, or raw path formatting.
-
-```bash
-refdeck list
-refdeck list --group ui --search login --sort newest
-refdeck list --paths             # Absolute paths, one per line
-refdeck list --relative          # Project-relative paths (e.g. refds/ui/ref1.png)
-refdeck list --markdown          # Markdown links/images (e.g. ![ref1](refds/ui/ref1.png))
-refdeck list --json              # Full JSON metadata including ref_key, group, format, markdown
-```
-
-Flags: `-d/--directory`, `-s/--storage`, `-g/--group`, `-q/--search`, `--sort {default,newest,oldest,name}`, `--paths`, `--relative`, `--markdown`, `--json`, `-v/--verbose`, `-V/--version`.
-
-#### `refdeck clip` (alias command: `rdclip`)
-
-Copy reference paths for newest, named (`name` or `group/name`), or all files (`-a/--all`) in `abs`, `rel`, or `md` format. Always prints formatted paths as fallback if clipboard fails.
-
-```bash
-refdeck clip                     # Copy newest reference absolute path
-refdeck clip ref1.png ui/flow.png
-refdeck clip --all --relative    # Copy all project-relative paths
-refdeck clip ref1.png --format md
-refdeck clip --markdown --group docs --all
-```
-
-Flags: `[FILENAMES...]`, `-a/--all`, `-g/--group`, `--format {abs,rel,md}`, `--relative`, `--markdown`, `-d/--directory`, `-s/--storage`, `-v/--verbose`, `-V/--version`.
-
-#### `refdeck clean` (alias command: `rdclean`)
-
-Safely delete named references (`ref1.png` or `ui/ref1.png`), references older than a duration (`30m`, `24h`, `7d`, `2w`), abandoned temporary staging files (`--temps`), or all managed references (`-a/--all`) inside the project storage folder. Bulk deletions require confirmation unless `-y/--yes` is supplied.
-
-```bash
-refdeck clean ref2.png ui/old.png
-refdeck clean --older-than 7d -y
-refdeck clean --older-than 24h --group drafts -y
-refdeck clean --temps            # Sweep orphaned .refdeck_tmp_* fragments
-refdeck clean --all -y
-```
-
-Flags: `[FILENAMES...]`, `-a/--all`, `--older-than DURATION`, `--temps`, `-g/--group`, `-y/--yes`, `-d/--directory`, `-s/--storage`, `-v/--verbose`, `-V/--version`.
-
-#### `refdeck rename` (alias command: `rdrename`)
-
-View or toggle smart filename preservation (`ON` keeps meaningful stems like `desktop_ui` while mapping random camera names to `refN`; `OFF` preserves all sanitized client filenames).
-
-```bash
-refdeck rename status
-refdeck rename ON
-refdeck rename OFF
-```
-
-#### `refdeck config` (alias command: `rdconfig`)
-
-Inspect or persist global REFdeck settings and manage `commands.toml` command wrappers/aliases.
-
-```bash
-refdeck config show
-refdeck config set max_file_size_mb 25
-refdeck config set storage_dir refs
-refdeck config set detect_duplicates ON
-refdeck config reset
-refdeck config commands
-refdeck config commands --install
-```
-
-Available settings keys:
-
-| Key | Type / Bounds | Default | Description |
-| --- | --- | --- | --- |
-| `rename_enabled` | Boolean (`ON`/`OFF`) | `ON` | Auto-number generic names as `refN`; keep meaningful names |
-| `detect_duplicates` | Boolean (`ON`/`OFF`) | `OFF` | Skip saving duplicate files matching an existing SHA-256 hash |
-| `auto_clipboard` | Boolean (`ON`/`OFF`) | `ON` | Copy uploaded/updated absolute paths automatically during sessions |
-| `auto_gitignore` | Boolean (`ON`/`OFF`) | `ON` | Ensure `<storage_dir>/` is listed in `.gitignore` on startup |
-| `open_browser_default` | Boolean (`ON`/`OFF`) | `ON` | Automatically attempt browser launch when starting server |
-| `storage_dir` | Folder name (`^[A-Za-z0-9._-]{1,48}$`) | `refds` | Default project storage directory name |
-| `max_file_size_mb` | Integer (`1`–`100`) | `15` | Per-file upload cap in MB |
-| `max_files_per_request` | Integer (`1`–`50`) | `20` | Maximum files accepted per upload batch |
-
-#### `rdinit` Options (POSIX / Termux Bootstrapper)
-
-- `--install-only`, `--setup`: Install package into `.venv` (or direct mode) and create PATH symlinks without starting a server.
-- `--reinstall`: Force reinstall inside `.venv`.
-- `--update`: Upgrade REFdeck and build tooling (`flit_core`).
-- `--direct`: Skip creating `.venv` and invoke Python directly with `PYTHONPATH`.
-- `--run`: Launch `refdeck` even when called directly inside the REFdeck repo directory.
-- `--help`, `-h`: Show `rdinit` usage. All unrecognized options and subcommands pass through to `refdeck`.
 
 ---
 
-## Customizing CLI Commands (`commands.toml`)
+### `refdeck open`
 
-User-facing CLI names (`refdeck`, `rdrename`, `rdlist`, `rdclean`, `rdconfig`, `rdclip`) and extra aliases are declared in `commands.toml` cleanly decoupled from Python functions:
+Re-open the upload URL of an already running REFdeck server session for the project.
+
+**Syntax:**
+
+```text
+refdeck open [-h] [-d DIRECTORY] [-v]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-d`, `--directory DIRECTORY` | Current directory | Project directory with an active server session. |
+| `-v`, `--verbose` | `False` | Extra verbosity flag. |
+
+Exits `1` with a hint to run `refdeck` if no live session is active for that project.
+
+---
+
+### `refdeck doctor`
+
+Run non-destructive diagnostics on Python, image validator backend, `commands.toml`, project/storage permissions, `.refdeck_tmp_*` leftovers, `.gitignore`, clipboard backend, browser launcher, loopback networking, and active/stale sessions.
+
+**Syntax:**
+
+```text
+refdeck doctor [-h] [-d DIRECTORY] [-s STORAGE] [--json] [-v]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-d`, `--directory DIRECTORY` | Current directory | Target project directory. |
+| `-s`, `--storage STORAGE` | Configured `storage_dir` | Storage folder name override. |
+| `--json` | `False` | Output JSON report (`version`, `healthy`, `settings_path`, `checks`). |
+| `-v`, `--verbose` | `False` | Print resolved `settings.json` path alongside checks. |
+
+Exits `0` when all critical checks pass (`ok`/`warn`), or `1` if any check reports `fail`.
+
+**Example output:**
+
+```text
+REFdeck doctor (v0.1.0)
+
+  ok    python            Python 3.14.10 on Termux/Android (aarch64)
+  ok    image-validator   pure-Python validator active (zero native deps)
+  ok    commands          loaded (/path/to/REFdeck/commands.toml)
+  ok    project           /path/to/my-project
+  ok    storage           /path/to/my-project/refds/ (3 reference(s), 1 group(s))
+  ok    gitignore         lists 'refds/'
+  ok    clipboard         termux-clipboard-set (/data/data/com.termux/files/usr/bin/termux-clipboard-set)
+  ok    browser           termux-open-url available
+  ok    network           can bind loopback 127.0.0.1
+  ok    session           no active server in this project (0 running elsewhere)
+
+All critical checks passed.
+```
+
+---
+
+### `refdeck list` / `rdlist`
+
+List managed references inside the project storage folder without modifying or creating storage if absent.
+
+**Syntax:**
+
+```text
+rdlist [-h] [-d DIRECTORY] [-s STORAGE] [-g GROUP] [-q SEARCH]
+       [--sort {default,newest,oldest,name}] [--paths] [--relative]
+       [--markdown] [--json] [-v] [-V]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-d`, `--directory DIRECTORY` | Current directory | Target project directory. |
+| `-s`, `--storage STORAGE` | Configured `storage_dir` | Storage folder override. |
+| `-g`, `--group GROUP` | All groups | Filter to one group (`default` selects root files only). |
+| `-q`, `--search SEARCH` | `""` | Substring filter matching filename, `ref_key`, or format. |
+| `--sort` | `default` | `default` (root first, `refN` numerically ordered), `newest`, `oldest`, or `name`. |
+| `--paths` | `False` | Print absolute file paths only (one per line). |
+| `--relative` | `False` | Print project-relative paths only (one per line). |
+| `--markdown` | `False` | Print Markdown snippets (`![stem](rel)` for images/SVGs, `[name](rel)` for docs). |
+| `--json` | `False` | Output JSON array with metadata and paths. |
+| `-v`, `--verbose` | `False` | Show storage header details and diagnostic errors. |
+| `-V`, `--version` | — | Show version and exit. |
+
+**Examples:**
+
+```bash
+refdeck list
+rdlist --group ui --sort newest
+rdlist -q spec --markdown
+rdlist --paths
+```
+
+---
+
+### `refdeck clip` / `rdclip`
+
+Format and copy stored reference paths to the system clipboard (printing the formatted output to stdout as fallback). Defaults to the most recently modified reference if no filenames or `--all` are passed.
+
+**Syntax:**
+
+```text
+rdclip [-h] [-a] [-g GROUP] [--format {abs,rel,md}] [--relative] [--markdown]
+       [-d DIRECTORY] [-s STORAGE] [-v] [-V] [filenames ...]
+```
+
+| Argument / Flag | Default | Description |
+| --- | --- | --- |
+| `filenames` | Most recent reference | Specific filename(s) or `group/filename` keys. If bare filename matches multiple groups, REFdeck asks you to qualify with `group/name`. |
+| `-a`, `--all` | `False` | Copy all references (optionally scoped by `--group`). |
+| `-g`, `--group GROUP` | All groups | Scope `--all` or newest lookup to a group (`default` for root). |
+| `--format {abs,rel,md}` | `abs` | Choose absolute paths (`abs`), project-relative paths (`rel`), or Markdown links (`md`). |
+| `--relative` | `False` | Shortcut for `--format rel`. |
+| `--markdown` | `False` | Shortcut for `--format md`. |
+| `-d`, `--directory DIRECTORY` | Current directory | Project directory. |
+| `-s`, `--storage STORAGE` | Configured `storage_dir` | Storage folder override. |
+| `-v`, `--verbose` | `False` | Print clipboard backend error details on failure. |
+| `-V`, `--version` | — | Show version and exit. |
+
+**Examples:**
+
+```bash
+rdclip
+rdclip ref1.png ui/login.png --format rel
+rdclip --all --markdown --group docs
+```
+
+---
+
+### `refdeck clean` / `rdclean`
+
+Safely delete named managed files, references older than a duration, abandoned `.refdeck_tmp_*` staging fragments, or all references inside project storage.
+
+**Syntax:**
+
+```text
+rdclean [-h] [-a] [--older-than OLDER_THAN] [--temps] [-g GROUP] [-y]
+        [-d DIRECTORY] [-s STORAGE] [-v] [-V] [filenames ...]
+```
+
+| Argument / Flag | Default | Description |
+| --- | --- | --- |
+| `filenames` | — | Specific file(s) (`ref1.png`, `ui/flow.png`) to delete. |
+| `-a`, `--all` | `False` | Delete all managed references (or within `--group`). |
+| `--older-than OLDER_THAN` | — | Delete references older than duration (suffixes: `s`, `m`, `h`, `d`, `w`, e.g., `30m`, `24h`, `7d`, `2w`). |
+| `--temps` | `False` | Remove abandoned `.refdeck_tmp_*` temp files in storage. Can stand alone or combine with `--all`/`--older-than`/named cleanup. |
+| `-g`, `--group GROUP` | All groups | Scope `--all` or `--older-than` to one group (`default` for root). |
+| `-y`, `--yes` | `False` | Skip interactive `[y/N]` confirmation for `--all` or `--older-than` bulk deletions (required in non-interactive shells). |
+| `-d`, `--directory DIRECTORY` | Current directory | Project directory. |
+| `-s`, `--storage STORAGE` | Configured `storage_dir` | Storage folder override. |
+| `-v`, `--verbose` | `False` | Show full diagnostics on unexpected errors. |
+| `-V`, `--version` | — | Show version and exit. |
+
+Non-REFdeck files, symlinks, and paths outside storage cannot be deleted by `rdclean`.
+
+**Examples:**
+
+```bash
+rdclean ref2.png
+rdclean --temps
+rdclean --older-than 7d --group drafts -y
+rdclean --all -y
+```
+
+---
+
+### `refdeck rename` / `rdrename`
+
+Inspect or toggle smart filename preservation (`ON` / `OFF`) globally across sessions.
+
+**Syntax:**
+
+```text
+rdrename [-h] [-v] [-V] [mode]
+```
+
+| Argument / Flag | Default | Description |
+| --- | --- | --- |
+| `mode` | `status` (omitted) | `ON`, `OFF`, or `status` (case-insensitive). |
+| `-v`, `--verbose` | `False` | Print resolved `settings.json` path. |
+| `-V`, `--version` | — | Show version and exit. |
+
+**Examples:**
+
+```bash
+rdrename
+rdrename OFF
+refdeck rename ON
+```
+
+---
+
+### `refdeck config` / `rdconfig`
+
+Inspect or update persistent user configuration (`settings.json`) and manage `commands.toml` executable wrappers/shell aliases.
+
+**Syntax:**
+
+```text
+rdconfig [-h] [--install] [--bin-dir BIN_DIR] [--shell SHELL] [--json]
+         [-v] [-V] [{show,set,reset,commands}] [key] [value]
+```
+
+| Action / Flag | Description |
+| --- | --- |
+| `show` (default) | Display current user configuration (`--json` supported). |
+| `set <key> <value>` | Validate and save one setting key atomically (`ON`/`OFF`/`true`/`false`/`1`/`0` for booleans). |
+| `reset` | Reset all settings in `settings.json` to defaults. |
+| `commands` | Inspect active command names and aliases from `commands.toml`. |
+| `--install` | With `commands`: validate `commands.toml` and write executable wrappers (`sh` on POSIX/Termux, `.cmd` on Windows) plus `.refdeck-commands.json` manifest into target bin directory. |
+| `--bin-dir BIN_DIR` | Override destination bin directory for `commands --install`. |
+| `--shell {bash,zsh,termux,powershell,cmd}` | Print ready-to-paste interactive shell aliases/functions/`doskey` macros. |
+| `--json` | Output JSON (`show`, `set`, `reset`, `commands`). |
+| `-v`, `--verbose` | Print resolved settings/commands paths. |
+| `-V`, `--version` | Show version and exit. |
+
+**Examples:**
+
+```bash
+rdconfig show
+rdconfig set max_file_size_mb 30
+rdconfig set detect_duplicates ON
+rdconfig set storage_dir refs
+rdconfig commands --install
+rdconfig commands --shell bash
+```
+
+---
+
+### `refdeck version`
+
+Print installed REFdeck version (`-v` / `--verbose` also prints Python version and OS/architecture).
+
+**Syntax:**
+
+```text
+refdeck version [-h] [-v]
+```
+
+---
+
+### `rdinit` (POSIX / Termux Bootstrapper)
+
+Self-locating repository launcher for Termux, Linux, and macOS. Detects its cloned repository directory even via symlinks, builds/validates `.venv` (automatically falling back to `--direct` Python mode if `venv` or `pip` inside `.venv` cannot run), links commands into `$PREFIX/bin` or `~/.local/bin`, updates PATH in shell rc files (unless `RDINIT_SKIP_RC` is set), and runs `refdeck`.
+
+```text
+Usage: rdinit [RDINIT_OPTIONS] [REFDECK_OPTIONS]
+```
+
+| Flag | Description |
+| --- | --- |
+| `--install-only`, `--setup` | Install `.venv`/direct mode and PATH command links without starting the server. |
+| `--reinstall` | Reinstall REFdeck into `.venv`. |
+| `--update` | Upgrade REFdeck and `flit_core` build tooling via `pip --upgrade`. |
+| `--direct` | Skip `.venv` creation and invoke system Python directly with `PYTHONPATH`. |
+| `--run` | Launch `refdeck` even when called directly inside the cloned `REFdeck` repo directory. |
+| `--help`, `-h`, `--rdinit-help` | Show `rdinit` usage and exit. |
+
+Any other flags or subcommands (such as `rdinit --port 8765`, `rdinit doctor`, `rdinit status`, `rdinit -V`) pass cleanly through to `refdeck`.
+
+---
+
+## Configuration & Storage
+
+### User Settings (`settings.json`)
+
+User settings live in JSON at:
+
+- **Linux / macOS / Termux**: `${XDG_CONFIG_HOME:-~/.config}/refdeck/settings.json`
+- **Windows**: `%APPDATA%\refdeck\settings.json`
+- **Override**: `$REFDECK_CONFIG_DIR/settings.json`
+
+| Key | Type & Constraints | Default | Effect |
+| --- | --- | --- | --- |
+| `rename_enabled` | Boolean | `true` (`ON`) | Map generic/random filenames to `refN`; keep meaningful names. |
+| `detect_duplicates` | Boolean | `false` (`OFF`) | Skip saving files whose SHA-256 hash matches an existing reference in storage. |
+| `auto_clipboard` | Boolean | `true` (`ON`) | Copy uploaded/renamed/moved paths to clipboard automatically during server runs. |
+| `auto_gitignore` | Boolean | `true` (`ON`) | Automatically ensure `<storage_dir>/` is listed in project `.gitignore` on startup. |
+| `open_browser_default` | Boolean | `true` (`ON`) | Attempt to open the upload URL automatically on `refdeck` start. |
+| `storage_dir` | String matching `^[A-Za-z0-9._-]{1,48}$` (disallows `.`, `..`, `.git`) | `"refds"` | Default directory name inside each project. |
+| `max_file_size_mb` | Integer (`1`–`100`) | `15` | Per-file upload limit in megabytes. |
+| `max_files_per_request` | Integer (`1`–`50`) | `20` | Maximum files accepted in a single upload HTTP request. |
+
+### Custom CLI Commands (`commands.toml`)
+
+Command names and aliases are decoupled from Python functions via [commands.toml](commands.toml):
 
 ```toml
 [commands]
@@ -334,145 +688,183 @@ config = []
 clip = []
 ```
 
-Resolution order:
+**Resolution precedence:**
 
-1. `REFDECK_COMMANDS_FILE` environment variable (if set)
-2. User config file: `~/.config/refdeck/commands.toml` (POSIX/Termux) or `%APPDATA%\refdeck\commands.toml` (Windows)
-3. Repository `commands.toml` (when running from checkout / `rdinit`)
+1. File pointed to by `REFDECK_COMMANDS_FILE` (must exist if set)
+2. Repository `commands.toml` overlaid with user `${CONFIG_DIR}/commands.toml`
+3. Built-in defaults
 
-All names must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, avoid reserved Windows device names (`CON`, `PRN`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`) and executable suffixes (`.exe`, `.bat`, `.cmd`, `.ps1`, `.sh`, `.py`), and be unique across `[commands]` and `[aliases]`.
+**Validation rules:** Every primary name and alias across `[commands]` and `[aliases]` must be unique (case-insensitively), match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, not be `rdinit` or a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), and not end with `.exe`, `.bat`, `.cmd`, `.ps1`, `.sh`, or `.py`.
 
-Install wrapper scripts or generate interactive shell snippets without modifying source code:
+After editing your user `commands.toml`, apply changes with:
 
 ```bash
-refdeck config commands --install
-refdeck config commands --shell bash        # also supports: zsh, termux, powershell, cmd
+rdconfig commands --install
 ```
 
-Wrapper scripts work across subshells and scripts; shell snippets define interactive `alias` / `function` / `doskey` bindings inside the current shell session.
+### Environment Variables
 
----
+| Variable | Purpose |
+| --- | --- |
+| `REFDECK_CONFIG_DIR` | Override directory holding `settings.json`, `commands.toml`, and `sessions/`. |
+| `REFDECK_COMMANDS_FILE` | Explicit path to an override `commands.toml`. |
+| `RDINIT_VENV_DIR` | Override virtual environment location used by `rdinit` (default: `<repo>/.venv`). |
+| `RDINIT_BIN_DIR` | Override destination directory for command symlinks/shims (`rdinit` and `rdconfig commands --install`). |
+| `RDINIT_SKIP_RC` | When non-empty, `rdinit` skips appending `PATH` exports to `.bashrc`/`.zshrc`/`.profile`. |
+| `NO_COLOR`, `CLICOLOR=0`, `TERM=dumb` | Disable ANSI colors in CLI output. `FORCE_COLOR` / `CLICOLOR_FORCE` forces color. |
+| `SSH_CONNECTION`, `SSH_CLIENT`, `SSH_TTY` | Detected automatically to disable browser auto-open in SSH sessions. |
 
-## Web Interface & Reference Workflow
+### Storage Layout, Temps & `.gitignore`
 
-1. Open the printed `http://127.0.0.1:PORT/?token=...` URL (or paste the session token if prompted).
-2. Optionally type or select a **Group** (e.g. `ui`, `docs`, `api`; leave blank for root `refds/`).
-3. Add files using **Choose Files**, **Camera** (back-facing capture on supported mobile browsers), drag-and-drop, or clipboard paste (`Ctrl+V`).
-4. Each queued item uploads individually in **Upload Queue** with a progress bar, **Cancel** button while sending, and **Retry** button if aborted or rejected.
-5. In **Saved References**:
-   - Filter with the **Search filename...** input, **Filter by group** dropdown, and **Newest** / **Oldest** / **Filename** sort selector.
-   - Click a card or **Preview** to inspect images/SVGs via safe Blob URLs, UTF-8 text/Markdown (bounded preview up to `256 KB`), or download PDF blobs directly.
-   - Click **Abs**, **Rel**, or **MD** to copy the chosen path format (or **Copy All Paths**).
-   - Click **Rename** to change the filename stem while keeping its verified extension, **Move** to switch groups (preserving extension and preventing overwrites), or **Delete** to remove it cleanly.
-6. Switch to **Settings** (`Session Behavior`) to toggle **Smart Rename**, **Duplicate Check (SHA-256)**, **Auto Clipboard**, **Auto .gitignore**, **Auto-Open Browser**, **Storage Folder**, or request limits—synced directly to your user config file.
-
----
-
-## Storage & Session Lifecycle
-
-When run in `my-project/`:
+Inside a project (`my-project/`):
 
 ```text
 my-project/
-├── .gitignore            # `<storage_dir>/` appended safely on startup
-└── refds/                # or configured storage folder name
-    ├── ref1.png          # root ("default") references
+├── .gitignore            # `<storage_dir>/` appended safely if auto_gitignore is ON
+└── refds/                # or custom configured storage_dir
+    ├── ref1.png          # root ("default") group
     ├── architecture.md
-    └── ui/               # optional single-level group folder
+    └── ui/               # optional single-level group subdirectory
         ├── ref1.jpg
         └── login_flow.png
 ```
 
-- Sequential filenames use the lowest available positive integer inside the target folder (`ref1`, `ref2`, ...) without ever renaming existing references when others are deleted or moved.
-- Temporary `.refdeck_tmp_*` staging files are written with restrictive permissions (`0o600` on POSIX), validated completely before atomic commit (`os.replace` / `os.link`), and orphaned temps older than `1 hour` are cleaned automatically (`refdeck clean --temps` clears them immediately).
-- Active server sessions record metadata (`pid`, `host`, `port`, `url`, `project_dir`, `storage_dir`) inside `0o600` JSON files under your user config `sessions/` directory. REFdeck checks both process liveness and TCP reachability to auto-clean stale session files after crashes or forced kills.
+- **Group constraints**: Optional single-level names (`^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$`, excluding reserved device names and `refdeck_tmp*`; `"default"` maps to root).
+- **Atomic staging & temp cleanup**: Multipart streams write directly to `.refdeck_tmp_*` (`0o600` on POSIX) before validation and atomic commit (`os.link` or `O_CREAT|O_EXCL` copy fallback). Any incomplete temp file is discarded on error/shutdown, and orphaned temps older than `3600` seconds (`1 hour`) are swept automatically when `StorageManager` initializes (or immediately via `refdeck clean --temps`).
+- **`.gitignore` safety**: Creates `.gitignore` atomically (`O_CREAT|O_EXCL`) if missing, appends `<storage_dir>/` using the file's existing `\n` or `\r\n` newline style without touching unrelated lines, skips duplicates (`refds`, `refds/`, `/refds`, `/refds/`), and never follows symlinked or overwrites read-only `.gitignore` files (printing a warning instead).
+- **Sessions**: Active sessions write metadata (`pid`, `project_dir`, `storage_dir`, `host`, `port`, `url`, `started_at`, `version`) to `<user_config_dir>/sessions/<sha256_prefix>.json` (`0o700` dir, `0o600` file). Stale sessions whose PID is dead or port is unreachable are cleaned automatically by `refdeck`, `refdeck status`, and `refdeck open`.
 
 ---
 
-## Clipboard & Browser Behavior
+## Supported File Formats & Upload Limits
 
-- **Clipboard priority**:
-  - Termux: `termux-clipboard-set`
-  - Linux: `wl-copy`, `xclip`, `xsel`
-  - macOS: `pbcopy`
-  - Windows: `clip.exe` (UTF-16LE) with PowerShell `Set-Clipboard` fallback
-  - Clipboard failure never aborts uploads or CLI commands; paths always print to stdout as fallback.
-- **Browser launch**: Uses `termux-open-url` first when available on Termux, then Python `webbrowser.open`. Skipped when `--no-browser` is set, `open_browser_default` is `OFF`, or an SSH session environment variable is detected.
+Formats are detected strictly from magic headers and file structure—never from client MIME types or extensions alone (except `.txt`/`.md` UTF-8 detection and requiring explicit `.zip` extension for ZIP collections).
+
+| Format | Canonical Ext | Validation & Safety Limits |
+| --- | --- | --- |
+| **PNG** | `.png` | Magic header, IHDR dimension/pixel check (`<=16384x16384`, `<=90,000,000` px), chunk CRC verification, max `4096` chunks, bounded streaming `zlib` scanline decompression (`<=320 MB` and exact expected byte match), IEND check. |
+| **JPEG / JPG** | `.jpg` | `FF D8 FF` magic, marker segment bounds, SOF dimension/pixel check (`<=90,000,000` px), SOS scan through `FF D9` EOI. |
+| **WEBP** | `.webp` | RIFF/`WEBP` container, `VP8 `/`VP8L`/`VP8X` frame dimension validation, animated `ANMF` bounds (`<=1000` frames, `<=8 * max_image_pixels` cumulative). |
+| **GIF** | `.gif` | `GIF87a`/`GIF89a`, logical screen + image descriptor bounds, LZW minimum code size check, frame count `<=1000`, cumulative pixel cap. |
+| **BMP** | `.bmp` | `BM` magic, DIB header (`12`/`40`/`52`/`56`/`64`/`108`/`124` bytes), planes/bit-depth checks, uncompressed payload length check. |
+| **SVG** | `.svg` | Max `2 MB` (`min(max_file_size_bytes, 2 MB)`), UTF-8 without NUL, `<=10,000` XML elements, root `<svg>`, rejects `<!DOCTYPE>`/`<!ENTITY>`/`<?xml-stylesheet`, `<script>`, `<foreignObject>`, `<iframe>`, `<object>`, `<embed>`, `<applet>`, `<meta>`, `<link>`, `<base>`, `<html>`, `<body>`, `<form>`, `<input>`, `on*` event attributes, `javascript:`/`vbscript:`/active `data:` URIs, `@import`, and external `http(s):` CSS `url(...)`. |
+| **PDF** | `.pdf` | Checks `%PDF-[12].[0-9]` header, `%%EOF` within final `2 KB`, and `obj`/`endobj` markers on small PDFs. *(See Security Limitations regarding active PDF actions.)* |
+| **TXT / MD** | `.txt`, `.md` | Strict UTF-8 decoding across bounded chunks; rejects NUL bytes, binary control chars (`<32` other than `\n`, `\r`, `\t`), and empty files. |
+| **ZIP collection** | `.zip` | Requires `.zip` extension + `PK` signature. Skips `__MACOSX/`, `.DS_Store`, `Thumbs.db`, `._*`. Rejects encrypted entries (`flag_bits & 0x1`), ZIP symlinks (`0o120000`), path traversal/absolute/drive paths, `compress_size == 0` with `file_size > 1024`, nested ZIPs, `>25` entries, any entry `> max_file_size_bytes` or exceeding declared `file_size`, and `>50 MB` cumulative decompressed bytes. Each member is independently validated before atomic commit. |
+
+**Explicitly rejected formats (`415`):** `RAR`, `7Z`, `TAR`, `GZIP`, `BZIP2`, `XZ`, `ZSTD`, `CAB`, disguised ZIP headers without `.zip`, executables, HTML, and unsupported image formats such as HEIC/AVIF/TIFF.
+
+**Concurrency & Request Bounds:**
+
+- Max per-file size: `15 MB` default (`1`–`100 MB` configurable)
+- Max files per request: `20` default (`1`–`50` configurable)
+- Max HTTP upload body: `max_files * max_file_size + 2 MB`
+- Bounded concurrent uploads: `4` active processor slots (`threading.Semaphore(4)`)
+- HTTP socket timeout: `60` seconds
 
 ---
 
-## Security Protections
+## Security & Privacy Model
 
-- **Network isolation**: Binds exclusively to `127.0.0.1` (`SO_REUSEADDR` on POSIX, `SO_EXCLUSIVEADDRUSE` on Windows). Host header checks prevent DNS rebinding.
-- **Token & log hygiene**: Fresh 256-bit `secrets.token_urlsafe(32)` token generated per session, compared in constant time via `hmac.compare_digest`. HTTP request logs are suppressed to prevent tokens from printing to stdout, and `Referrer-Policy: no-referrer` prevents referrer leaks.
-- **CSRF & Fetch Metadata**: `/api/*` endpoints require valid `X-REFdeck-Token` (or `Authorization: Bearer ...`) plus matching localhost `Origin` / `Referer` and `Sec-Fetch-Site: same-origin`, while top-level `GET /` navigation accommodates mobile browser headers (`Sec-Fetch-Site: none`).
-- **Response headers**: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, strict `Content-Security-Policy` (`default-src 'none'`, `img-src 'self' blob:`, etc.), and `Content-Security-Policy: sandbox` + `X-Content-Type-Options: nosniff` on `/api/references/content` downloads/previews.
-- **Content & archive bomb protection**: Bounded streaming multipart parsing (`64 KB` chunks), total request limit (`max_files * max_file_size + 2 MB`), bounded concurrent upload semaphore (`4` slots), `60s` socket timeouts, strict SVG script/XXE filtering, bounded PDF inspection, raster decompression-bomb guards, and bounded ZIP validation without symlinks, encrypted entries, nested archives, or traversal escapes.
-- **Filesystem containment**: Rejects `../`, null bytes, reserved Windows names, deep paths, and symlinks inside storage. Uses `O_DIRECTORY | O_NOFOLLOW` descriptor checks on POSIX and atomic exclusive file creation (`O_CREAT | O_EXCL`).
+- **Network isolation**: Server binds exclusively to `127.0.0.1` (`SO_REUSEADDR` on POSIX, `SO_EXCLUSIVEADDRUSE` on Windows). Strict `Host` validation rejects non-matching hostnames (preventing DNS rebinding). Note: any local process on the same machine could still see localhost ports, so REFdeck relies on per-session token authentication and user-private `0o600` session files.
+- **Session token authentication**: Each server launch generates a fresh `secrets.token_urlsafe(32)` token invalidated upon exit. All `/api/*` endpoints verify `X-REFdeck-Token` or `Authorization: Bearer ...` in constant time (`hmac.compare_digest`). HTTP access logs are suppressed so tokens are not printed to server logs.
+- **CSRF & Fetch Metadata protection**:
+  - Top-level `GET /` allows `Sec-Fetch-Site: none`, `same-origin`, and top-level `navigate`/`document` launches (compatible with mobile Android browsers) while blocking cross-site subresource/iframe embeds (`Sec-Fetch-Dest: iframe`). Note that `GET /` and `/static/*` serve only the unprivileged UI shell and never expose `project_dir`, reference filenames, or settings until `/api/*` is authenticated.
+  - All `/api/*` requests require valid session authentication **and** enforce exact matching localhost `Origin`, `Referer` origin (when sent), `Sec-Fetch-Site: same-origin` (when sent), and reject `Sec-Fetch-Mode: navigate` on non-GET/HEAD requests across all HTTP methods.
+- **Browser security headers**: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `Cross-Origin-Resource-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, strict `Content-Security-Policy` (`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`), and `Content-Security-Policy: sandbox` on `/api/references/content`.
+- **Filesystem containment**: Rejects `..`, `/`, `\`, NUL bytes, reserved Windows device names, symlinked project storage/group dirs, and symlinked targets (`O_DIRECTORY | O_NOFOLLOW` descriptor checks + `os.lstat` validation + non-overwriting atomic link/rename). Never performs recursive deletes.
+- **Privacy**: 100% local execution, zero external requests, zero analytics, zero cloud storage.
+
+### Honest Limitations
+
+- **Single localhost session scope**: Designed for single-developer local/SSH workflows; not intended as a multi-user network server (never expose publicly via reverse proxy without independent auth/TLS).
+- **PDF inspection is structural only**: `_validate_pdf_file` checks header, `%%EOF`, and basic `obj`/`endobj` structure; it does **not** strip or sanitize embedded PDF `/JavaScript` actions, launch actions, or attachments inside untrusted PDFs. Only upload/open PDFs you intend to inspect in your project.
+- **Unsupported mobile container formats**: Camera modes configured for `HEIC`/`AVIF` or `DNG` RAW files are rejected (`415`); switch phone camera output to JPEG or upload PNG/JPEG screenshots.
 
 ---
 
 ## Troubleshooting
 
-Run `refdeck doctor` first to pinpoint environment, storage, clipboard, or browser issues automatically.
+Run `refdeck doctor` inside your project directory first—every failed check includes an actionable hint.
 
-- **`Auth required` in browser**: Open the full `http://127.0.0.1:PORT/?token=...` URL printed at startup or paste the token manually in **Session Token Required**.
-- **Duplicate server warning on startup**: Another `refdeck` instance is already active for that project. Run `refdeck open` to open its URL, `refdeck status` to inspect, or `refdeck --force` to launch an additional instance.
-- **`Cross-site fetch metadata rejected` or `Invalid Host header`**: Access the server directly at `http://127.0.0.1:<PORT>` matching the printed port without embedding in another page or reverse proxy hostname.
-- **Port conflict (`EADDRINUSE`)**: Omit `--port` for automatic ephemeral port assignment or pick another port via `--port <PORT>`.
-- **Termux clipboard unavailable**: Install `termux-api` (`pkg install termux-api`) and ensure the Termux:API Android companion app has permission. Paths always still appear in the terminal and web UI.
-- **Read-only `.gitignore`**: REFdeck prints a warning and continues startup cleanly; add `refds/` (or `<storage_dir>/`) manually to `.gitignore`.
-- **Broken or foreign `.venv` in Termux**: Run `./REFdeck/rdinit --reinstall` (or `./REFdeck/rdinit --direct` if Python `venv` is unavailable).
+| Issue | Solution |
+| --- | --- |
+| **`command not found` after `pip install --user .`** | Add your Python user bin dir to `PATH`: `~/.local/bin` on Linux/macOS, `$PREFIX/bin` or `~/.local/bin` on Termux, or `%APPDATA%\Python\Python3xx\Scripts` on Windows. Alternatively run `./REFdeck/rdinit --install-only` on POSIX/Termux. |
+| **Python < 3.10 error** | Install Python 3.10+ (`pkg install python` on Termux, system package / pyenv / python.org installer on desktop). |
+| **Broken `.venv` / `No such file or directory: .venv/bin/python3`** | Run `./REFdeck/rdinit --reinstall`, or pass `./REFdeck/rdinit --direct` if your environment lacks `venv`/`ensurepip`. |
+| **`Auth required` / token missing in browser** | Open the full `Upload URL` (`http://127.0.0.1:PORT/?token=...`) printed at startup, or paste the token from the terminal into **Session Token Required**. |
+| **`Invalid Host header` or `Cross-site fetch metadata rejected`** | Access the exact `http://127.0.0.1:<PORT>` host printed in the terminal (not `http://localhost:<PORT>` or a third-party domain/iframe). |
+| **`REFdeck server already running for this project`** | Run `refdeck open` to re-open its URL, `refdeck status` to inspect, or `refdeck --force` to launch an additional instance. |
+| **Port conflict (`EADDRINUSE`)** | Omit `--port` to bind a free ephemeral port automatically, or pass another port >= 1024 with `--port <PORT>`. |
+| **Permission error or `/sdcard` issues on Termux** | Run `termux-setup-storage` and grant Android Files permission, or keep active coding repositories under Termux `$HOME` (`~/projects/...`). |
+| **Clipboard unavailable** | On Termux install `termux-api` (`pkg install termux-api`) and grant Android permission in the Termux:API app; on Linux desktop install `wl-copy`, `xclip`, or `xsel`. CLI and Web UI always still output paths when clipboard copying is unavailable. |
+| **Large camera photo fails (`413` size limit)** | Increase the limit in the web **Settings** tab or via `rdconfig set max_file_size_mb 35` (supports up to `100` MB). |
+| **`commands.toml` error on startup** | Run `rdconfig commands` to see the validation conflict (duplicate name, reserved Windows name, invalid characters) and fix `~/.config/refdeck/commands.toml` or `$REFDECK_COMMANDS_FILE`. |
 
 ---
 
-## Development & Contributing
-
-Install dev dependencies (`pytest>=8.0.0`, optionally Pillow) and run the test suite:
-
-```bash
-python -m pip install -e ".[dev,pillow]"
-python -m pytest -v
-```
-
-Contributions are welcome via issues and pull requests:
-
-1. Keep runtime dependencies zero (`dependencies = []` in `pyproject.toml`).
-2. Keep security checks and storage containment strict across all platforms.
-3. Add or update unit tests under `tests/` and verify `pytest -v` passes completely before submitting.
+## Project Information
 
 ### Project Structure
 
 ```text
 REFdeck/
-├── commands.toml
-├── LICENSE
-├── pyproject.toml
-├── rdinit
+├── commands.toml             # Default CLI command names and aliases
+├── LICENSE                   # MIT License
+├── pyproject.toml            # Packaging metadata (flit_core, zero runtime deps)
+├── rdinit                    # Self-locating Termux/POSIX bootstrapper & launcher
 ├── README.md
 └── refdeck/
-    ├── __init__.py
-    ├── cli.py
-    ├── clipboard.py
-    ├── commands_config.py
-    ├── config.py
-    ├── doctor.py
-    ├── extra_cli.py
-    ├── multipart.py
-    ├── naming.py
-    ├── rename_cli.py
-    ├── security.py
-    ├── server.py
-    ├── session.py
-    ├── storage.py
-    ├── term.py
-    ├── uploader.py
+    ├── __init__.py           # Package version (__version__)
+    ├── cli.py                # Main refdeck entry, subcommands, server lifecycle, UI
+    ├── clipboard.py          # Cross-platform clipboard helpers + non-mutating detector
+    ├── commands_config.py    # TOML parser, validator, shim installer, shell snippets
+    ├── config.py             # Defaults, limits, settings persistence, RefdeckConfig
+    ├── doctor.py             # `refdeck doctor` environment/storage/network checks
+    ├── extra_cli.py          # rdlist / rdclean / rdconfig / rdclip handlers
+    ├── multipart.py          # Streaming RFC 7578 multipart/form-data parser
+    ├── naming.py             # Smart filename classification & sanitization
+    ├── rename_cli.py         # `rdrename` handler
+    ├── security.py           # Token auth, Host/Origin/Fetch Metadata checks, headers
+    ├── server.py             # ThreadingHTTPServer endpoints and error mapping
+    ├── session.py            # Per-project active session tracking (0o600)
+    ├── storage.py            # Groups, sequential naming, atomic commits, .gitignore
+    ├── term.py               # Width/color-aware CLI output formatting
+    ├── uploader.py           # Binary/structural validation & safe ZIP extraction
     └── web/
-        ├── app.js
-        ├── index.html
-        └── style.css
+        ├── app.js            # Upload queue, preview, filters, settings, copy actions
+        ├── index.html        # Mobile-first web interface HTML shell
+        ├── style.css         # Full-viewport responsive styles & dark mode tokens
+        └── theme.js          # Synchronous system/manual theme loader (zero FOUC)
 ```
 
-## License
+### Development & Testing
+
+Install editable package with dev/optional test tools inside a virtual environment:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate     # Windows PowerShell: .\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev,pillow]"
+```
+
+Run tests with `pytest`:
+
+```bash
+python -m pytest -v
+```
+
+*(Note: `pyproject.toml` configures `testpaths = ["tests"]`. In the public release repository `.gitignore` excludes `tests/` from end-user checkouts; contributors can add/run local `pytest` suites under `tests/` or verify packaging with `python -m pip install --no-deps --target <tmpdir> .` and `python -m compileall refdeck`.)*
+
+### Contributing & Reporting Bugs
+
+Contributions, bug reports, and feature requests are welcome via GitHub Issues and Pull Requests on [github.com/aditya4f/REFdeck](https://github.com/aditya4f/REFdeck):
+
+1. Preserve zero mandatory runtime dependencies (`dependencies = []` in [pyproject.toml](pyproject.toml)).
+2. Preserve strict localhost isolation, session auth, Fetch Metadata/CSRF guards, decompression-bomb limits, and symlink-safe filesystem containment.
+3. Run `refdeck doctor`, `python -m compileall refdeck`, and any local tests before opening a pull request.
+4. When filing bug reports, please include the output of `refdeck version -v` and `refdeck doctor` (removing any personal project path details if sensitive).
+
+### License
 
 Released under the [MIT License](LICENSE).
