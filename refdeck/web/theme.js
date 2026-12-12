@@ -4,7 +4,7 @@
   const STORAGE_KEY = "refdeck_theme_mode";
   const LEGACY_KEY = "refdeck_dark";
   const VALID_MODES = new Set(["system", "light", "dark"]);
-  const THEME_COLORS = { light: "#faf8f3", dark: "#0f121a" };
+  const THEME_COLORS = { light: "#faf8f3", dark: "#050608" };
   const mediaQuery =
     typeof window.matchMedia === "function"
       ? window.matchMedia("(prefers-color-scheme: dark)")

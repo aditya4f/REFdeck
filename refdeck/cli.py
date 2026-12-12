@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import errno
 import json
 import os
@@ -168,34 +169,210 @@ def bind_local_socket(port: int | None = None, host: str = DEFAULT_HOST) -> sock
         raise
 
 
-def open_browser_url(url: str) -> bool:
-    """Attempt to open the upload URL in the user's browser safely."""
+_TERMUX_BROWSER_TIMEOUT_SECONDS = 10.0
+_TERMUX_FAILURE_PREFIXES = ("error:",)
+_TERMUX_FAILURE_MARKERS = (
+    "activitynotfoundexception",
+    "unable to resolve intent",
+    "permission denied",
+    "no such file or directory",
+    "command not found",
+    ": not found",
+    "usage: termux-open-url",
+    "usage: termux-open",
+    "writable dex file",
+    "securityexception",
+    "not allowed to start",
+)
+_TERMUX_WARNING_MARKERS = (
+    "warning: activity not started",
+    "brought to the front",
+    "delivered to currently running top-most instance",
+)
+
+
+@dataclass(frozen=True)
+class BrowserLaunchResult:
+    """Outcome of attempting to open a URL in the user's browser."""
+
+    status: str  # "opened", "unverified", "failed"
+    detail: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.status != "failed"
+
+
+def _first_nonempty_line(text: str, *, max_len: int = 120) -> str | None:
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line:
+            return line if len(line) <= max_len else line[: max_len - 3] + "..."
+    return None
+
+
+def _is_termux_or_android_env(
+    termux_open_url: str | None,
+    termux_open: str | None,
+) -> bool:
+    return bool(
+        termux_open_url
+        or termux_open
+        or sys.platform == "android"
+        or platform.system() == "Android"
+        or os.environ.get("TERMUX_VERSION")
+        or os.environ.get("PREFIX", "").startswith("/data/data/com.termux")
+        or os.environ.get("ANDROID_ROOT")
+    )
+
+
+def _run_termux_browser_cmd(
+    cmd_path: str,
+    url: str,
+    *,
+    unverified_on_zero: bool = False,
+) -> tuple[BrowserLaunchResult | None, bool]:
+    """Run a Termux/Android browser opener and classify its result.
+
+    Returns `(result, can_fallback)` where `can_fallback` is True only if the
+    command could not be executed at all (e.g. missing binary or permissions).
+    """
+    try:
+        proc = subprocess.run(
+            [cmd_path, url],
+            timeout=_TERMUX_BROWSER_TIMEOUT_SECONDS,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        # `am` launches via app_process/Binder and can dispatch the Intent even
+        # before the wrapper returns. Treat timeouts as unverified, not failed.
+        return (
+            BrowserLaunchResult("unverified", "launcher timed out awaiting confirmation"),
+            False,
+        )
+    except OSError as exc:
+        return (BrowserLaunchResult("failed", str(exc)), True)
+    except subprocess.SubprocessError as exc:
+        return (BrowserLaunchResult("failed", str(exc)), False)
+
+    combined = "\n".join(part for part in (proc.stdout, proc.stderr) if part).strip()
+    lower = combined.lower()
+    lines_lower = [line.strip().lower() for line in combined.splitlines() if line.strip()]
+    has_explicit_failure = (
+        any(line.startswith(_TERMUX_FAILURE_PREFIXES) for line in lines_lower)
+        or any(marker in lower for marker in _TERMUX_FAILURE_MARKERS)
+    )
+
+    if proc.returncode in (126, 127):
+        return (
+            BrowserLaunchResult(
+                "failed",
+                _first_nonempty_line(combined) or f"exit code {proc.returncode}",
+            ),
+            True,
+        )
+
+    if has_explicit_failure or proc.returncode < 0 or proc.returncode > 128:
+        return (
+            BrowserLaunchResult(
+                "failed",
+                _first_nonempty_line(combined) or f"exit code {proc.returncode}",
+            ),
+            False,
+        )
+
+    if proc.returncode == 0:
+        if unverified_on_zero:
+            return (
+                BrowserLaunchResult("unverified", f"{Path(cmd_path).name} dispatched"),
+                False,
+            )
+        return (BrowserLaunchResult("opened", Path(cmd_path).name), False)
+
+    if any(marker in lower for marker in _TERMUX_WARNING_MARKERS):
+        return (BrowserLaunchResult("opened", _first_nonempty_line(combined)), False)
+
+    # Android/Termux tools (e.g., `am start` hitting post-dispatch AppOps
+    # SyncNotedAppOp NullPointerException on Android 14+) can exit non-zero even
+    # when the browser already opened. Avoid false failure warnings.
+    return (
+        BrowserLaunchResult(
+            "unverified",
+            f"{Path(cmd_path).name} exited with code {proc.returncode}",
+        ),
+        False,
+    )
+
+
+def _try_webbrowser_open(url: str) -> BrowserLaunchResult:
+    try:
+        if webbrowser.open(url, new=2):
+            return BrowserLaunchResult("opened", "webbrowser")
+        return BrowserLaunchResult("failed", "no browser launcher available")
+    except Exception as exc:
+        return BrowserLaunchResult("failed", str(exc))
+
+
+def launch_browser(url: str) -> BrowserLaunchResult:
+    """Attempt to open `url` in the user's browser with platform-aware verification."""
     if (
         os.environ.get("SSH_CONNECTION")
         or os.environ.get("SSH_CLIENT")
         or os.environ.get("SSH_TTY")
     ):
-        return False
+        return BrowserLaunchResult("failed", "SSH session detected")
 
-    termux_open = shutil.which("termux-open-url")
-    if termux_open:
-        try:
-            proc = subprocess.run(
-                [termux_open, url],
-                timeout=3.0,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-            if proc.returncode == 0:
-                return True
-        except (OSError, subprocess.SubprocessError):
-            pass
+    termux_open_url = shutil.which("termux-open-url")
+    termux_open = shutil.which("termux-open")
+    is_termux = _is_termux_or_android_env(termux_open_url, termux_open)
 
-    try:
-        return bool(webbrowser.open(url, new=2))
-    except Exception:
-        return False
+    last_failure: BrowserLaunchResult | None = None
+
+    if termux_open_url:
+        res, can_fallback = _run_termux_browser_cmd(termux_open_url, url)
+        assert res is not None
+        if not can_fallback:
+            if res.status == "failed" and (
+                os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+            ):
+                wb_res = _try_webbrowser_open(url)
+                if wb_res.status != "failed":
+                    return wb_res
+            return res
+        last_failure = res
+
+    if is_termux and termux_open:
+        res, can_fallback = _run_termux_browser_cmd(
+            termux_open,
+            url,
+            unverified_on_zero=True,
+        )
+        assert res is not None
+        if not can_fallback:
+            return res
+        last_failure = res
+
+    wb_res = _try_webbrowser_open(url)
+    if wb_res.status != "failed":
+        return wb_res
+    return last_failure or wb_res
+
+
+def open_browser_url(url: str) -> bool:
+    """Attempt to open the upload URL in the user's browser safely."""
+    return launch_browser(url).ok
+
+
+_DEFAULT_OPEN_BROWSER_URL = open_browser_url
+
+
+def _resolve_browser_launch(url: str) -> BrowserLaunchResult:
+    if open_browser_url is not _DEFAULT_OPEN_BROWSER_URL:
+        return BrowserLaunchResult("opened" if open_browser_url(url) else "failed")
+    return launch_browser(url)
 
 
 def format_upload_notification(
@@ -454,13 +631,25 @@ def run_open(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    if open_browser_url(active.url):
+    launch_res = _resolve_browser_launch(active.url)
+    if launch_res.status == "opened":
         print_status("ok", f"opened browser for http://{active.host}:{active.port}")
         return 0
+    if launch_res.status == "unverified":
+        print_status(
+            "info",
+            f"browser launch requested for http://{active.host}:{active.port} (could not verify automatically)",
+            hint="if the browser did not open, open the active upload URL printed in the server terminal",
+            stream=sys.stdout,
+        )
+        return 0
 
+    fail_msg = f"could not open browser automatically for http://{active.host}:{active.port}"
+    if launch_res.detail:
+        fail_msg = f"{fail_msg} ({launch_res.detail})"
     print_status(
         "warn",
-        f"could not open browser automatically for http://{active.host}:{active.port}",
+        fail_msg,
         hint="open the active upload URL printed in the server terminal",
         stream=sys.stdout,
     )
@@ -633,13 +822,15 @@ def _run_serve_impl(args: argparse.Namespace) -> int:
             settings.get("open_browser_default", True)
         )
         browser_note = "disabled (--no-browser)" if args.no_browser else "disabled (config OFF)"
-        browser_failed = False
+        browser_launch: BrowserLaunchResult | None = None
         if should_open_browser:
-            if open_browser_url(upload_url):
+            browser_launch = _resolve_browser_launch(upload_url)
+            if browser_launch.status == "opened":
                 browser_note = "opened automatically"
+            elif browser_launch.status == "unverified":
+                browser_note = "launch requested (could not verify automatically)"
             else:
                 browser_note = "manual launch needed"
-                browser_failed = True
 
         emit_lines(
             _render_startup_summary(
@@ -654,10 +845,19 @@ def _run_serve_impl(args: argparse.Namespace) -> int:
 
         if gi_result is not None and gi_result.warning:
             print_status("warn", gi_result.warning)
-        if browser_failed:
+        if browser_launch is not None and browser_launch.status == "unverified":
+            print_status(
+                "info",
+                "browser launch requested; open the Upload URL above if it did not open",
+                stream=sys.stdout,
+            )
+        elif browser_launch is not None and browser_launch.status == "failed":
+            fail_msg = "could not open browser automatically"
+            if browser_launch.detail:
+                fail_msg = f"{fail_msg} ({browser_launch.detail})"
             print_status(
                 "warn",
-                "could not open browser automatically",
+                fail_msg,
                 hint="open the Upload URL above in your browser",
                 stream=sys.stdout,
             )

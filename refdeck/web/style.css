@@ -4,8 +4,10 @@
   --dot: #d9d3c6;
   --surface: #ffffff;
   --surface-alt: #f5f1e8;
+  --input-bg: #ffffff;
   --ink: #16161a;
   --border: #16161a;
+  --divider: #d9d3c6;
   --shadow-color: #16161a;
   --muted: #55545c;
   --btn-neutral-bg: #ffffff;
@@ -14,6 +16,8 @@
   --logo-bg: #ffffff;
   --preview-img-bg: #ffffff;
   --code-bg: #f5f1e8;
+  --backdrop: rgba(8, 10, 16, 0.72);
+  --focus-ring: #16161a;
   --yellow: #ffd84d;
   --green: #7ce098;
   --pink: #f7a6c4;
@@ -30,39 +34,47 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #0f121a;
-    --dot: #1f2536;
-    --surface: #181c28;
-    --surface-alt: #212636;
-    --ink: #eef1f7;
-    --border: #384158;
-    --shadow-color: #05070c;
-    --muted: #a4adc2;
-    --btn-neutral-bg: #252b3d;
-    --btn-neutral-ink: #eef1f7;
-    --badge-ink: #14161d;
-    --logo-bg: #212636;
-    --preview-img-bg: #12151f;
-    --code-bg: #23293a;
+    --bg: #050608;
+    --dot: #141720;
+    --surface: #0a0c10;
+    --surface-alt: #10131a;
+    --input-bg: #07090d;
+    --ink: #eceff6;
+    --border: #222836;
+    --divider: #222836;
+    --shadow-color: #000000;
+    --muted: #8e97aa;
+    --btn-neutral-bg: #141821;
+    --btn-neutral-ink: #e8ecf4;
+    --badge-ink: #101218;
+    --logo-bg: #0d1016;
+    --preview-img-bg: #07090d;
+    --code-bg: #12161f;
+    --backdrop: rgba(2, 3, 5, 0.84);
+    --focus-ring: #7cc4fa;
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0f121a;
-  --dot: #1f2536;
-  --surface: #181c28;
-  --surface-alt: #212636;
-  --ink: #eef1f7;
-  --border: #384158;
-  --shadow-color: #05070c;
-  --muted: #a4adc2;
-  --btn-neutral-bg: #252b3d;
-  --btn-neutral-ink: #eef1f7;
-  --badge-ink: #14161d;
-  --logo-bg: #212636;
-  --preview-img-bg: #12151f;
-  --code-bg: #23293a;
+  --bg: #050608;
+  --dot: #141720;
+  --surface: #0a0c10;
+  --surface-alt: #10131a;
+  --input-bg: #07090d;
+  --ink: #eceff6;
+  --border: #222836;
+  --divider: #222836;
+  --shadow-color: #000000;
+  --muted: #8e97aa;
+  --btn-neutral-bg: #141821;
+  --btn-neutral-ink: #e8ecf4;
+  --badge-ink: #101218;
+  --logo-bg: #0d1016;
+  --preview-img-bg: #07090d;
+  --code-bg: #12161f;
+  --backdrop: rgba(2, 3, 5, 0.84);
+  --focus-ring: #7cc4fa;
 }
 
 * {
@@ -211,6 +223,10 @@ body {
   color: var(--muted);
   cursor: pointer;
   white-space: nowrap;
+}
+
+.seg-btn:hover:not(.active) {
+  color: var(--ink);
 }
 
 .seg-btn.active {
@@ -459,7 +475,7 @@ body {
   height: 9px;
   border: 2px solid var(--border);
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--input-bg);
   overflow: hidden;
 }
 
@@ -528,7 +544,7 @@ body {
   padding: 7px 10px;
   border: 2px solid var(--border);
   border-radius: 10px;
-  background: var(--surface);
+  background: var(--input-bg);
   color: var(--ink);
   font-size: 0.9rem;
   font-weight: 600;
@@ -540,8 +556,19 @@ body {
 }
 
 .neo-select option {
-  background: var(--surface);
+  background: var(--input-bg);
   color: var(--ink);
+}
+
+.neo-btn:focus-visible,
+.icon-pill:focus-visible,
+.seg-btn:focus-visible,
+.ref-name-btn:focus-visible,
+.drop-zone:focus-visible,
+.neo-input:focus-visible,
+.neo-select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .input-sm,
@@ -674,7 +701,7 @@ body {
   gap: 8px;
   flex-wrap: wrap;
   padding-top: 6px;
-  border-top: 1.5px dashed var(--dot);
+  border-top: 1.5px dashed var(--divider);
 }
 
 .rename-input-group {
@@ -683,8 +710,13 @@ body {
   flex: 1 1 190px;
   border: 2px solid var(--border);
   border-radius: 10px;
-  background: var(--surface);
+  background: var(--input-bg);
   overflow: hidden;
+}
+
+.rename-input-group:focus-within {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .rename-input {
@@ -815,7 +847,7 @@ body {
 .modal-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(8, 10, 16, 0.72);
+  background: var(--backdrop);
 }
 
 .modal-card {
