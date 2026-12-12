@@ -62,7 +62,7 @@ Requires **Python 3.10+**.
 From a local clone (all platforms: Windows, Linux, macOS, Termux):
 
 ```bash
-git clone <your-repo-url> REFdeck
+git clone https://github.com/aditya4f/REFdeck REFdeck
 cd REFdeck
 python -m pip install --user .
 ```
@@ -95,7 +95,7 @@ termux-setup-storage
 Clone and bootstrap using `rdinit` (automatically creates/repairs `.venv` or falls back directly to Python if `venv` is unavailable, installs REFdeck, and links commands into `$PREFIX/bin` or `~/.local/bin`):
 
 ```bash
-git clone <your-repo-url> REFdeck
+git clone https://github.com/aditya4f/REFdeck REFdeck
 ./REFdeck/rdinit --install-only
 ```
 
@@ -113,7 +113,7 @@ If `termux-open-url` and `termux-clipboard-set` (from `termux-api`) are installe
 Using PowerShell or Command Prompt (Python 3.10+ installed and checked on `PATH`):
 
 ```powershell
-git clone <your-repo-url> REFdeck
+git clone https://github.com/aditya4f/REFdeck REFdeck
 cd REFdeck
 py -m pip install --user .
 ```
@@ -130,7 +130,7 @@ Windows clipboard copies use UTF-16LE `clip.exe` with automatic PowerShell `Set-
 ### Linux and macOS Setup
 
 ```bash
-git clone <your-repo-url> REFdeck
+git clone https://github.com/aditya4f/REFdeck REFdeck
 cd REFdeck
 python3 -m pip install --user .
 ```
@@ -300,8 +300,6 @@ Install test dependencies (`pytest>=8.0.0`) inside your virtual environment:
 python -m pip install -e ".[dev]"
 pytest -v
 ```
-
-*(Note: `tests/` is listed in `.gitignore` to keep end-user checkouts minimal.)*
 
 ### Project Structure
 
