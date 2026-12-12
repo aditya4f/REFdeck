@@ -6,14 +6,23 @@ import argparse
 import sys
 
 from refdeck import __version__
+from refdeck.commands_config import CommandConfigError, load_commands_config
 from refdeck.config import get_rename_enabled, set_rename_enabled
 
 
-def build_parser() -> argparse.ArgumentParser:
+def _configured_prog() -> str:
+    try:
+        return load_commands_config().get_command("rename")
+    except CommandConfigError:
+        return "rdrename"
+
+
+def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     """Create the argument parser for `rdrename`."""
+    cmd_name = prog or _configured_prog()
     parser = argparse.ArgumentParser(
-        prog="rdrename",
-        description="Toggle smart image renaming ON or OFF (e.g. `rdrename ON` or `rdrename OFF`).",
+        prog=cmd_name,
+        description=f"Toggle smart image renaming ON or OFF (e.g. `{cmd_name} ON` or `{cmd_name} OFF`).",
     )
     parser.add_argument(
         "mode",
@@ -31,14 +40,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 def run_rdrename(argv: list[str] | None = None) -> int:
     """Execute `rdrename` CLI and return exit code."""
-    parser = build_parser()
+    cmd_name = _configured_prog()
+    parser = build_parser(prog=cmd_name)
     args = parser.parse_args(argv)
     mode = args.mode
 
     if mode is None or mode.strip().lower() == "status":
         current = "ON" if get_rename_enabled() else "OFF"
         print(f"REFdeck rename is currently {current}.")
-        print("Usage: rdrename ON | OFF")
+        print(f"Usage: {cmd_name} ON | OFF")
         return 0
 
     normalized = mode.strip().upper()
@@ -62,9 +72,9 @@ def run_rdrename(argv: list[str] | None = None) -> int:
     return 1
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """Console script entry point for `rdrename`."""
-    return run_rdrename()
+    return run_rdrename(argv)
 
 
 if __name__ == "__main__":

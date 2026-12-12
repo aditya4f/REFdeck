@@ -74,16 +74,27 @@ DEFAULT_USER_SETTINGS: dict[str, Any] = {
 }
 
 
+class ConfigError(Exception):
+    """Base error for REFdeck configuration handling."""
+
+
+def get_user_config_dir() -> Path:
+    """Return user-level REFdeck configuration directory across POSIX, Termux, and Windows."""
+    override_dir = os.environ.get("REFDECK_CONFIG_DIR", "").strip()
+    if override_dir:
+        return Path(override_dir).expanduser()
+    if os.name == "nt":
+        app_data = os.environ.get("APPDATA", "").strip()
+        if app_data:
+            return Path(app_data) / "refdeck"
+    xdg_config = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg_config).expanduser() if xdg_config else Path.home() / ".config"
+    return base / "refdeck"
+
+
 def get_settings_path() -> Path:
     """Return the user-level REFdeck settings file path."""
-    override_dir = os.environ.get("REFDECK_CONFIG_DIR")
-    if override_dir:
-        config_dir = Path(override_dir)
-    else:
-        xdg_config = os.environ.get("XDG_CONFIG_HOME")
-        base = Path(xdg_config) if xdg_config else Path.home() / ".config"
-        config_dir = base / "refdeck"
-    return config_dir / "settings.json"
+    return get_user_config_dir() / "settings.json"
 
 
 def _normalize_settings(raw: dict[str, Any]) -> dict[str, Any]:

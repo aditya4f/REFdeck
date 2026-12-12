@@ -295,15 +295,10 @@ def should_rename_filename(original_filename: str | None) -> bool:
     if alpha_count == 0 or (digit_count > alpha_count and digit_count >= 6):
         return True
 
-    # Preserve only if at least one token is clearly meaningful and not random noise.
     meaningful_count = 0
     for tok in tokens:
         if _is_meaningful_token(tok):
             meaningful_count += 1
-        elif not re.fullmatch(r"\d{1,4}", tok) and tok.lower() not in _GENERIC_TOKENS:
-            # An unrecognized random gibberish token alongside text -> check carefully:
-            # e.g. "xk9m2p" alone fails, and "img_xk9m2p" has meaningful_count == 0 anyway.
-            pass
 
     return meaningful_count == 0
 

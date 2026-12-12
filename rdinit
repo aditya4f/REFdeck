@@ -1,9 +1,5 @@
 #!/usr/bin/env sh
-# rdinit - Self-locating bootstrap & launcher for REFdeck.
-# Automatically detects the cloned REFdeck repository path, creates/repairs .venv
-# (or falls back directly to Python if venv cannot be created), installs
-# REFdeck, links `rdinit`, `refdeck`, and `rdrename` onto PATH, and launches
-# REFdeck in the current project directory.
+# Bootstrapper and launcher for REFdeck.
 
 set -eu
 
@@ -186,27 +182,6 @@ link_command() {
 #!/usr/bin/env sh
 exec "$target" "\$@"
 EOF
-    chmod +x "$dest"
-}
-
-write_direct_wrapper() {
-    py_exe="$1"
-    repo_dir="$2"
-    module_name="$3"
-    dest="$4"
-    extra_arg="${5:-}"
-    rm -f "$dest" 2>/dev/null || true
-    if [ -n "$extra_arg" ]; then
-        cat >"$dest" <<EOF
-#!/usr/bin/env sh
-PYTHONPATH="$repo_dir\${PYTHONPATH:+:\$PYTHONPATH}" exec "$py_exe" -m "$module_name" "$extra_arg" "\$@"
-EOF
-    else
-        cat >"$dest" <<EOF
-#!/usr/bin/env sh
-PYTHONPATH="$repo_dir\${PYTHONPATH:+:\$PYTHONPATH}" exec "$py_exe" -m "$module_name" "\$@"
-EOF
-    fi
     chmod +x "$dest"
 }
 
@@ -395,32 +370,23 @@ if [ "$USE_DIRECT" -eq 1 ]; then
     fi
 fi
 
-link_venv_or_wrapper() {
-    cmd_name="$1"
-    module_name="$2"
-    extra_arg="${3:-}"
-    if [ "$USE_DIRECT" -eq 0 ] && [ -x "$VENV_DIR/bin/$cmd_name" ]; then
-        link_command "$VENV_DIR/bin/$cmd_name" "$BIN_DIR/$cmd_name"
-    else
-        write_direct_wrapper "$ACTIVE_PYTHON" "$REPO_DIR" "$module_name" "$BIN_DIR/$cmd_name" "$extra_arg"
-    fi
-}
-
 BIN_DIR="$(pick_bin_dir)"
 mkdir -p "$BIN_DIR"
 link_command "$REPO_DIR/rdinit" "$BIN_DIR/rdinit"
-link_venv_or_wrapper "refdeck" "refdeck.cli"
-link_venv_or_wrapper "rdrename" "refdeck.rename_cli"
-link_venv_or_wrapper "rdlist" "refdeck.extra_cli" "--rdcmd=rdlist"
-link_venv_or_wrapper "rdclean" "refdeck.extra_cli" "--rdcmd=rdclean"
-link_venv_or_wrapper "rdconfig" "refdeck.extra_cli" "--rdcmd=rdconfig"
-link_venv_or_wrapper "rdclip" "refdeck.extra_cli" "--rdcmd=rdclip"
+
+if [ "$USE_DIRECT" -eq 1 ]; then
+    LINKED_NAMES="$(PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}" "$ACTIVE_PYTHON" -m refdeck.commands_config install "$BIN_DIR" "--repo-dir=$REPO_DIR")"
+    CMD_LIST="$(PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}" "$ACTIVE_PYTHON" -m refdeck.commands_config list-names)"
+else
+    LINKED_NAMES="$("$ACTIVE_PYTHON" -m refdeck.commands_config install "$BIN_DIR")"
+    CMD_LIST="$("$ACTIVE_PYTHON" -m refdeck.commands_config list-names)"
+fi
 
 ensure_path_configured "$BIN_DIR"
 
 if [ "$INSTALL_ONLY" -eq 1 ]; then
     printf 'REFdeck installed! Repo: %s\n' "$REPO_DIR"
-    printf 'Commands linked in %s: rdinit, refdeck, rdrename, rdlist, rdclean, rdconfig, rdclip\n' "$BIN_DIR"
+    printf 'Commands linked in %s: rdinit, %s\n' "$BIN_DIR" "$CMD_LIST"
     exit 0
 fi
 
@@ -428,23 +394,23 @@ CALLER_PWD="$(CDPATH= cd -P -- "$PWD" && pwd)"
 
 if [ "$PASSTHROUGH_VERSION" -eq 0 ] && [ "$FORCE_RUN" -eq 0 ] && [ "$CALLER_PWD" = "$REPO_DIR" ] && [ "$HAS_DIR_FLAG" -eq 0 ]; then
     printf 'REFdeck is ready! (Repo: %s)\n' "$REPO_DIR"
-    printf 'Commands linked in %s: rdinit, refdeck, rdrename, rdlist, rdclean, rdconfig, rdclip\n' "$BIN_DIR"
-    printf "Run 'rdinit' or 'refdeck' inside any project directory to start uploading images, or run 'rdinit --run' here.\n"
+    printf 'Commands linked in %s: rdinit, %s\n' "$BIN_DIR" "$CMD_LIST"
+    printf "Run 'rdinit' or your configured serve command inside any project directory to start uploading images, or run 'rdinit --run' here.\n"
     exit 0
 fi
 
-if [ "$USE_DIRECT" -eq 0 ] && [ -x "$VENV_DIR/bin/refdeck" ]; then
+if [ "$USE_DIRECT" -eq 0 ] && [ -x "$VENV_DIR/bin/python" ]; then
     if [ "$PASSTHROUGH_VERSION" -eq 0 ] && [ "$HAS_DIR_FLAG" -eq 0 ]; then
         if [ "$#" -gt 0 ]; then
-            exec "$VENV_DIR/bin/refdeck" --directory "$PWD" "$@"
+            exec "$VENV_DIR/bin/python" -m refdeck.cli --directory "$PWD" "$@"
         else
-            exec "$VENV_DIR/bin/refdeck" --directory "$PWD"
+            exec "$VENV_DIR/bin/python" -m refdeck.cli --directory "$PWD"
         fi
     fi
     if [ "$#" -gt 0 ]; then
-        exec "$VENV_DIR/bin/refdeck" "$@"
+        exec "$VENV_DIR/bin/python" -m refdeck.cli "$@"
     else
-        exec "$VENV_DIR/bin/refdeck"
+        exec "$VENV_DIR/bin/python" -m refdeck.cli
     fi
 else
     export PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}"

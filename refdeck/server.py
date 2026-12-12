@@ -12,6 +12,12 @@ from typing import Any, Callable
 from urllib.parse import unquote, urlsplit
 
 from refdeck import __version__
+from refdeck.commands_config import (
+    ACTION_DESCRIPTIONS,
+    ACTION_ORDER,
+    CommandConfigError,
+    load_commands_config,
+)
 from refdeck.config import (
     RefdeckConfig,
     load_user_settings,
@@ -29,6 +35,7 @@ from refdeck.security import (
 )
 from refdeck.storage import (
     InvalidReferenceNameError,
+    ReferenceConflictError,
     ReferenceFile,
     ReferenceNotFoundError,
     StorageError,
@@ -41,6 +48,7 @@ from refdeck.storage import (
 from refdeck.uploader import UploadError, UploadProcessor
 
 UploadCallback = Callable[[list[ReferenceFile]], Any]
+RenameCallback = Callable[[str, ReferenceFile], Any]
 
 _ALLOWED_STATIC_ASSETS: dict[str, str] = {
     "style.css": "text/css; charset=utf-8",
@@ -87,12 +95,14 @@ class RefdeckHTTPServer(ThreadingHTTPServer):
         storage: StorageManager,
         uploader: UploadProcessor,
         on_upload: UploadCallback | None = None,
+        on_rename: RenameCallback | None = None,
         prebound_socket: socket.socket | None = None,
     ) -> None:
         self.config = config
         self.storage = storage
         self.uploader = uploader
         self.on_upload = on_upload
+        self.on_rename = on_rename
         self.allow_reuse_address = os.name == "posix"
 
         if prebound_socket is not None:
@@ -245,7 +255,6 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
         try:
             path = urlsplit(self.path).path
 
-            # 1. Host header check (DNS rebinding protection).
             if not validate_host_header(
                 self.headers.get("Host"), expected_host_port, headers=self.headers
             ):
@@ -259,7 +268,7 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
 
             is_api = path == "/api" or path.startswith("/api/")
 
-            # 2. Separate Origin / Fetch Metadata checks for pages/assets vs API endpoints.
+            # Keep navigation Fetch-Metadata relaxed only for the unprivileged shell HTML.
             if is_api:
                 origin_ok, origin_err = validate_browser_origin(
                     self.headers, config.origin, method=method
@@ -281,7 +290,6 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            # 3. Require session token authentication across all HTTP methods on /api/*.
             if is_api:
                 candidate_token = extract_request_token(self.headers)
                 if not verify_session_token(candidate_token, config.token):
@@ -294,7 +302,6 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                     )
                     return
 
-            # 4. Route handling.
             if path == "/":
                 if method not in ("GET", "HEAD"):
                     self._send_json(405, {"detail": "Method not allowed."}, head_only=head_only)
@@ -341,6 +348,19 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                     if config.rename_enabled is not None
                     else bool(settings["rename_enabled"])
                 )
+                try:
+                    cmd_cfg = load_commands_config()
+                    command_entries = [
+                        {
+                            "action": action,
+                            "command": cmd_cfg.get_command(action),
+                            "aliases": cmd_cfg.aliases.get(action, []),
+                            "description": ACTION_DESCRIPTIONS.get(action, ""),
+                        }
+                        for action in ACTION_ORDER
+                    ]
+                except CommandConfigError:
+                    command_entries = []
                 self._send_json(
                     200,
                     {
@@ -355,6 +375,7 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                         "allowed_formats": ["PNG", "JPG", "WEBP", "GIF", "BMP"],
                         "rename_enabled": rename_enabled,
                         "settings": settings,
+                        "commands": command_entries,
                     },
                 )
                 return
@@ -451,6 +472,13 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 self._handle_upload()
                 return
 
+            if path == "/api/references/rename":
+                if method != "POST":
+                    self._send_json(405, {"detail": "Method not allowed."})
+                    return
+                self._handle_rename()
+                return
+
             if path.startswith("/api/references/"):
                 if method != "DELETE":
                     self._send_json(405, {"detail": "Method not allowed."})
@@ -490,6 +518,51 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 )
             except OSError:
                 self.close_connection = True
+
+    def _handle_rename(self) -> None:
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._send_json(400, {"detail": str(exc)})
+            return
+
+        old_name = payload.get("old_name")
+        new_name = payload.get("new_name")
+        if not isinstance(old_name, str) or not isinstance(new_name, str):
+            self._send_json(400, {"detail": "Both 'old_name' and 'new_name' must be strings."})
+            return
+
+        try:
+            renamed = self.server.storage.rename_reference(old_name, new_name)
+        except InvalidReferenceNameError as exc:
+            self._send_json(400, {"detail": str(exc)})
+            return
+        except ReferenceNotFoundError:
+            self._send_json(404, {"detail": "Reference file not found."})
+            return
+        except ReferenceConflictError as exc:
+            self._send_json(409, {"detail": str(exc)})
+            return
+        except StorageSecurityError as exc:
+            self._send_json(403, {"detail": str(exc)})
+            return
+        except StorageFullError:
+            self._send_json(507, {"detail": "Insufficient disk space while renaming."})
+            return
+        except StorageUnavailableError:
+            self._send_json(503, {"detail": "Storage directory unavailable."})
+            return
+        except StorageError:
+            self._send_json(500, {"detail": "Unable to rename reference."})
+            return
+
+        if self.server.on_rename is not None:
+            try:
+                self.server.on_rename(old_name, renamed)
+            except Exception:
+                pass
+
+        self._send_json(200, {"renamed": _reference_to_dict(renamed)})
 
     def _handle_upload(self) -> None:
         config = self.server.config
@@ -613,6 +686,7 @@ def create_server(
     config: RefdeckConfig,
     storage: StorageManager | None = None,
     on_upload: UploadCallback | None = None,
+    on_rename: RenameCallback | None = None,
     prebound_socket: socket.socket | None = None,
 ) -> RefdeckHTTPServer:
     """Create and configure a RefdeckHTTPServer bound exclusively to localhost."""
@@ -626,5 +700,6 @@ def create_server(
         storage=storage_manager,
         uploader=uploader,
         on_upload=on_upload,
+        on_rename=on_rename,
         prebound_socket=prebound_socket,
     )

@@ -1,0 +1,23 @@
+# REFdeck centralized CLI command configuration.
+# Edit command names or aliases here (or in your user config directory:
+#   POSIX/Termux: ~/.config/refdeck/commands.toml
+#   Windows:      %APPDATA%\refdeck\commands.toml
+# or override the path with REFDECK_COMMANDS_FILE) without editing Python source.
+
+[commands]
+serve = "refdeck"
+rename = "rdrename"
+list = "rdlist"
+clean = "rdclean"
+config = "rdconfig"
+clip = "rdclip"
+
+[aliases]
+# Optional extra aliases per command action. Every name across [commands] and
+# [aliases] must be unique (case-insensitively).
+serve = []
+rename = []
+list = []
+clean = []
+config = []
+clip = []

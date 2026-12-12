@@ -16,6 +16,7 @@ import webbrowser
 
 from refdeck import __version__
 from refdeck.clipboard import copy_text
+from refdeck.commands_config import CommandConfigError, load_commands_config
 from refdeck.config import DEFAULT_HOST, RefdeckConfig, load_user_settings
 from refdeck.security import generate_session_token
 from refdeck.server import RefdeckHTTPServer, create_server
@@ -38,10 +39,18 @@ def _valid_port(value: str) -> int:
     return port
 
 
-def build_parser() -> argparse.ArgumentParser:
+def _configured_prog(action: str, fallback: str) -> str:
+    """Return configured command name for parser help text."""
+    try:
+        return load_commands_config().get_command(action)
+    except CommandConfigError:
+        return fallback
+
+
+def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     """Create the argument parser for `refdeck`."""
     parser = argparse.ArgumentParser(
-        prog="refdeck",
+        prog=prog or _configured_prog("serve", "refdeck"),
         description="Upload reference images locally into your project's refds/ directory.",
     )
     parser.add_argument(
@@ -143,8 +152,15 @@ def _handle_uploaded_files(refs: list[ReferenceFile]) -> None:
         _copy_paths_in_background(clipboard_payload)
 
 
+def _handle_renamed_file(old_name: str, ref: ReferenceFile) -> None:
+    """Print the new absolute path immediately after a web UI rename."""
+    print(f"\nRenamed {old_name} -> {ref.path}", flush=True)
+    if bool(load_user_settings().get("auto_clipboard", True)):
+        _copy_paths_in_background(str(ref.path))
+
+
 def serve_until_interrupted(server: RefdeckHTTPServer) -> None:
-    """Run RefdeckHTTPServer and shut down cleanly on SIGINT, SIGTERM, or KeyboardInterrupt."""
+    """Run RefdeckHTTPServer and shut down cleanly on SIGINT, SIGTERM, SIGBREAK, or KeyboardInterrupt."""
     stop_event = threading.Event()
     server_thread = threading.Thread(
         target=server.serve_forever,
@@ -155,6 +171,7 @@ def serve_until_interrupted(server: RefdeckHTTPServer) -> None:
 
     prev_sigint = None
     prev_sigterm = None
+    prev_sigbreak = None
     is_main = threading.current_thread() is threading.main_thread()
 
     if is_main:
@@ -166,6 +183,9 @@ def serve_until_interrupted(server: RefdeckHTTPServer) -> None:
         if hasattr(signal, "SIGTERM"):
             prev_sigterm = signal.getsignal(signal.SIGTERM)
             signal.signal(signal.SIGTERM, _handle_signal)
+        if hasattr(signal, "SIGBREAK"):
+            prev_sigbreak = signal.getsignal(signal.SIGBREAK)
+            signal.signal(signal.SIGBREAK, _handle_signal)
 
     server_thread.start()
     try:
@@ -179,6 +199,8 @@ def serve_until_interrupted(server: RefdeckHTTPServer) -> None:
                 signal.signal(signal.SIGINT, prev_sigint)
             if prev_sigterm is not None and hasattr(signal, "SIGTERM"):
                 signal.signal(signal.SIGTERM, prev_sigterm)
+            if prev_sigbreak is not None and hasattr(signal, "SIGBREAK"):
+                signal.signal(signal.SIGBREAK, prev_sigbreak)
         server.shutdown()
         server_thread.join(timeout=5.0)
         server.server_close()
@@ -238,6 +260,7 @@ def run_cli(argv: list[str] | None = None) -> int:
             config=config,
             storage=storage,
             on_upload=_handle_uploaded_files,
+            on_rename=_handle_renamed_file,
             prebound_socket=sock,
         )
 
@@ -282,9 +305,9 @@ def run_cli(argv: list[str] | None = None) -> int:
     return 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """Console script entry point for `refdeck`."""
-    return run_cli()
+    return run_cli(argv)
 
 
 if __name__ == "__main__":

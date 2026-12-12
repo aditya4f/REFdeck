@@ -10,6 +10,14 @@ from typing import Any
 
 from refdeck import __version__
 from refdeck.clipboard import copy_text
+from refdeck.commands_config import (
+    ACTION_DESCRIPTIONS,
+    ACTION_ORDER,
+    CommandConfigError,
+    install_command_shims,
+    load_commands_config,
+    render_shell_aliases,
+)
 from refdeck.config import (
     DEFAULT_USER_SETTINGS,
     STORAGE_DIR_NAME,
@@ -18,6 +26,13 @@ from refdeck.config import (
     save_user_settings,
 )
 from refdeck.storage import StorageError, StorageManager
+
+
+def _configured_prog(action: str, fallback: str) -> str:
+    try:
+        return load_commands_config().get_command(action)
+    except CommandConfigError:
+        return fallback
 
 
 def _format_size(size_bytes: int) -> str:
@@ -51,7 +66,7 @@ def _open_existing_storage(directory: Path | None) -> StorageManager | None:
 def run_rdlist(argv: list[str] | None = None) -> int:
     """List uploaded references inside the project's `refds/` folder."""
     parser = argparse.ArgumentParser(
-        prog="rdlist",
+        prog=_configured_prog("list", "rdlist"),
         description=f"List uploaded reference images in {STORAGE_DIR_NAME}/.",
     )
     parser.add_argument(
@@ -117,7 +132,7 @@ def run_rdlist(argv: list[str] | None = None) -> int:
 def run_rdclean(argv: list[str] | None = None) -> int:
     """Safely delete specific or all REFdeck-managed files inside `refds/`."""
     parser = argparse.ArgumentParser(
-        prog="rdclean",
+        prog=_configured_prog("clean", "rdclean"),
         description=f"Delete uploaded reference images inside {STORAGE_DIR_NAME}/.",
     )
     parser.add_argument(
@@ -206,20 +221,37 @@ def run_rdclean(argv: list[str] | None = None) -> int:
 
 
 def run_rdconfig(argv: list[str] | None = None) -> int:
-    """View or update persistent REFdeck settings."""
+    """View or update persistent REFdeck settings and CLI commands."""
+    prog_name = _configured_prog("config", "rdconfig")
     parser = argparse.ArgumentParser(
-        prog="rdconfig",
-        description="View or modify persistent REFdeck settings.",
+        prog=prog_name,
+        description="View or modify persistent REFdeck settings and command aliases.",
     )
     parser.add_argument(
         "action",
         nargs="?",
         default="show",
-        choices=("show", "set", "reset"),
-        help="Action: show (default), set <key> <value>, or reset.",
+        choices=("show", "set", "reset", "commands"),
+        help="Action: show (default), set <key> <value>, reset, or commands.",
     )
     parser.add_argument("key", nargs="?", help="Setting name for 'set'.")
     parser.add_argument("value", nargs="?", help="New value for 'set'.")
+    parser.add_argument(
+        "--install",
+        action="store_true",
+        help="With 'commands': validate commands.toml and write executable wrappers into bin dir.",
+    )
+    parser.add_argument(
+        "--bin-dir",
+        type=Path,
+        default=None,
+        help="Target bin directory for 'commands --install'.",
+    )
+    parser.add_argument(
+        "--shell",
+        default=None,
+        help="With 'commands': print shell aliases for bash, zsh, termux, powershell, or cmd.",
+    )
     parser.add_argument(
         "--json",
         action="store_true",
@@ -233,6 +265,51 @@ def run_rdconfig(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.action == "commands":
+        try:
+            cmd_cfg = load_commands_config()
+            if args.shell:
+                print(render_shell_aliases(args.shell, cmd_cfg))
+                return 0
+            if args.install:
+                repo_root = Path(__file__).resolve().parent.parent
+                editable_repo = repo_root if (repo_root / "pyproject.toml").is_file() else None
+                bin_dir, written = install_command_shims(
+                    args.bin_dir, cmd_cfg, repo_dir=editable_repo
+                )
+                if args.json:
+                    print(
+                        json.dumps(
+                            {
+                                "bin_dir": str(bin_dir),
+                                "commands": [str(p) for p in written],
+                                "config": cmd_cfg.to_dict(),
+                            },
+                            indent=2,
+                        )
+                    )
+                else:
+                    names = ", ".join(p.name for p in written)
+                    print(f"Installed REFdeck commands in {bin_dir}: {names}")
+                return 0
+        except CommandConfigError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+
+        if args.json:
+            print(json.dumps(cmd_cfg.to_dict(), indent=2))
+            return 0
+
+        source_label = str(cmd_cfg.source_path) if cmd_cfg.source_path else "built-in defaults"
+        print(f"REFdeck commands (source: {source_label}):")
+        for action in ACTION_ORDER:
+            cmd_name = cmd_cfg.get_command(action)
+            aliases = cmd_cfg.aliases.get(action, [])
+            alias_note = f"  aliases: {', '.join(aliases)}" if aliases else ""
+            desc = ACTION_DESCRIPTIONS.get(action, "")
+            print(f"  {action:<8} -> {cmd_name:<16} {desc}{alias_note}")
+        return 0
+
     if args.action == "reset":
         settings = reset_user_settings()
         if args.json:
@@ -243,7 +320,7 @@ def run_rdconfig(argv: list[str] | None = None) -> int:
 
     if args.action == "set":
         if not args.key or args.value is None:
-            print("Usage: rdconfig set <key> <value>", file=sys.stderr)
+            print(f"Usage: {prog_name} set <key> <value>", file=sys.stderr)
             print(f"Keys: {', '.join(sorted(DEFAULT_USER_SETTINGS))}", file=sys.stderr)
             return 1
         key = args.key.strip()
@@ -285,7 +362,7 @@ def run_rdconfig(argv: list[str] | None = None) -> int:
 def run_rdclip(argv: list[str] | None = None) -> int:
     """Copy uploaded reference path(s) from `refds/` to the system clipboard."""
     parser = argparse.ArgumentParser(
-        prog="rdclip",
+        prog=_configured_prog("clip", "rdclip"),
         description=f"Copy reference image path(s) from {STORAGE_DIR_NAME}/ to clipboard.",
     )
     parser.add_argument(
@@ -350,40 +427,49 @@ def run_rdclip(argv: list[str] | None = None) -> int:
     return 0
 
 
-def rdlist_main() -> int:
-    """Console entry point for `rdlist`."""
-    return run_rdlist()
+def dispatch_named_command(action: str, argv: list[str] | None = None) -> int:
+    """Run one of the utility commands (`list`, `clean`, `config`, `clip`) by action name."""
+    handlers = {
+        "list": run_rdlist,
+        "rdlist": run_rdlist,
+        "clean": run_rdclean,
+        "rdclean": run_rdclean,
+        "config": run_rdconfig,
+        "rdconfig": run_rdconfig,
+        "clip": run_rdclip,
+        "rdclip": run_rdclip,
+    }
+    handler = handlers.get(action)
+    if handler is None:
+        print(f"Unknown command: {action}", file=sys.stderr)
+        return 2
+    return handler(argv)
 
 
-def rdclean_main() -> int:
-    """Console entry point for `rdclean`."""
-    return run_rdclean()
+def rdlist_main(argv: list[str] | None = None) -> int:
+    """Console entry point for list utility."""
+    return run_rdlist(argv)
 
 
-def rdconfig_main() -> int:
-    """Console entry point for `rdconfig`."""
-    return run_rdconfig()
+def rdclean_main(argv: list[str] | None = None) -> int:
+    """Console entry point for clean utility."""
+    return run_rdclean(argv)
 
 
-def rdclip_main() -> int:
-    """Console entry point for `rdclip`."""
-    return run_rdclip()
+def rdconfig_main(argv: list[str] | None = None) -> int:
+    """Console entry point for config utility."""
+    return run_rdconfig(argv)
+
+
+def rdclip_main(argv: list[str] | None = None) -> int:
+    """Console entry point for clip utility."""
+    return run_rdclip(argv)
 
 
 if __name__ == "__main__":
-    _DISPATCH = {
-        "rdlist": run_rdlist,
-        "rdclean": run_rdclean,
-        "rdconfig": run_rdconfig,
-        "rdclip": run_rdclip,
-    }
     cmd = Path(sys.argv[0]).name
     args = sys.argv[1:]
     if args and args[0].startswith("--rdcmd="):
         cmd = args[0].split("=", 1)[1]
         args = args[1:]
-    handler = _DISPATCH.get(cmd)
-    if handler is None:
-        print(f"Unknown command: {cmd}", file=sys.stderr)
-        raise SystemExit(2)
-    raise SystemExit(handler(args))
+    raise SystemExit(dispatch_named_command(cmd, args))

@@ -25,6 +25,53 @@ from refdeck.config import (
     UPLOAD_READ_CHUNK_SIZE,
 )
 
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+_KNOWN_FILE_EXTENSIONS = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".gif",
+        ".bmp",
+        ".svg",
+        ".tif",
+        ".tiff",
+        ".ico",
+        ".heic",
+        ".avif",
+        ".zip",
+        ".tar",
+        ".gz",
+        ".bz2",
+        ".xz",
+        ".rar",
+        ".7z",
+        ".exe",
+        ".bat",
+        ".cmd",
+        ".ps1",
+        ".sh",
+        ".py",
+        ".js",
+        ".html",
+        ".css",
+        ".json",
+        ".txt",
+        ".md",
+    }
+)
+_ALLOWED_RENAME_STEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,99}$")
+
 _GITIGNORE_EQUIVALENTS = frozenset({"refds", "refds/", "/refds", "/refds/"})
 _LINK_FALLBACK_ERRNOS = frozenset(
     err
@@ -58,6 +105,10 @@ class StorageFullError(StorageError):
 
 class ReferenceNotFoundError(StorageError):
     """Raised when a requested reference file does not exist."""
+
+
+class ReferenceConflictError(StorageError):
+    """Raised when renaming would collide with an existing reference file."""
 
 
 class InvalidReferenceNameError(StorageSecurityError):
@@ -138,6 +189,56 @@ def validate_managed_filename(filename: str) -> int | None:
         raise InvalidReferenceNameError("Invalid reference filename.")
     ref_match = REFERENCE_FILENAME_RE.fullmatch(filename)
     return int(ref_match.group(1)) if ref_match is not None else None
+
+
+def resolve_rename_target(old_name: str, new_name: str) -> str:
+    """Validate and sanitize a new filename while strictly preserving original extension."""
+    validate_managed_filename(old_name)
+    if not isinstance(new_name, str):
+        raise InvalidReferenceNameError("Target filename must be text.")
+
+    raw = new_name.strip()
+    if not raw or len(raw) > 120:
+        raise InvalidReferenceNameError("Target filename must be between 1 and 120 characters.")
+
+    if "\x00" in raw or "/" in raw or "\\" in raw or ".." in raw or raw.startswith("."):
+        raise InvalidReferenceNameError("Target filename contains forbidden path characters.")
+
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise InvalidReferenceNameError("Target filename contains invalid control characters.")
+
+    orig_ext = "." + old_name.rsplit(".", 1)[1].lower()
+    lowered = raw.lower()
+    if lowered.endswith(orig_ext):
+        stem_input = raw[: -len(orig_ext)]
+    elif orig_ext == ".jpg" and lowered.endswith(".jpeg"):
+        stem_input = raw[: -len(".jpeg")]
+    else:
+        if "." in raw:
+            suffix = raw[raw.rfind(".") :].lower()
+            if suffix in _KNOWN_FILE_EXTENSIONS:
+                raise InvalidReferenceNameError(
+                    f"Original file extension '{orig_ext}' must be preserved."
+                )
+        stem_input = raw
+
+    if not stem_input or _ALLOWED_RENAME_STEM_RE.fullmatch(stem_input) is None:
+        raise InvalidReferenceNameError(
+            "Filename may only contain letters, numbers, spaces, hyphens, and underscores."
+        )
+
+    cleaned_stem = re.sub(r"[ ]+", "_", stem_input.strip())
+    cleaned_stem = re.sub(r"_+", "_", cleaned_stem).strip("_-")
+    if not cleaned_stem or not cleaned_stem[0].isalnum():
+        raise InvalidReferenceNameError("Filename must start with a letter or digit.")
+    if len(cleaned_stem) > 100:
+        raise InvalidReferenceNameError("Filename must be 100 characters or fewer.")
+    if cleaned_stem.lower() in _WINDOWS_RESERVED_STEMS:
+        raise InvalidReferenceNameError("Filename uses a reserved system name.")
+
+    target_name = f"{cleaned_stem}{orig_ext}"
+    validate_managed_filename(target_name)
+    return target_name
 
 
 def ensure_gitignore(project_dir: Path) -> GitignoreResult:
@@ -244,7 +345,7 @@ def ensure_gitignore(project_dir: Path) -> GitignoreResult:
             )
         return GitignoreResult(status="updated", path=gitignore_path)
 
-    # Create a new .gitignore exclusively without following symlinks.
+    # Use O_EXCL + O_NOFOLLOW so missing .gitignore cannot follow a symlink race.
     try:
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
         if hasattr(os, "O_NOFOLLOW"):
@@ -574,7 +675,6 @@ class StorageManager:
                         occupied.add(candidate_index)
                         candidate_index += 1
 
-                # Remove temp file after successful commit.
                 self._active_temp_files.discard(temp_path)
                 try:
                     if dir_fd is not None:
@@ -740,4 +840,145 @@ class StorageManager:
                     path=target_path,
                     size_bytes=st.st_size,
                     modified_at=st.st_mtime,
+                )
+
+    def rename_reference(self, old_name: str, new_name: str) -> ReferenceFile:
+        """Safely rename a REFdeck-managed image inside `refds/` while preserving extension."""
+        validate_managed_filename(old_name)
+        target_name = resolve_rename_target(old_name, new_name)
+        target_idx = validate_managed_filename(target_name)
+        old_path = self.storage_dir / old_name
+        target_path = self.storage_dir / target_name
+
+        with self._lock:
+            with self._open_dir_fd() as dir_fd:
+                try:
+                    src_st = (
+                        os.stat(old_name, dir_fd=dir_fd, follow_symlinks=False)
+                        if dir_fd is not None
+                        else os.lstat(old_path)
+                    )
+                except FileNotFoundError as exc:
+                    raise ReferenceNotFoundError("Reference file not found.") from exc
+                except OSError as exc:
+                    raise StorageUnavailableError("Unable to access reference file.") from exc
+
+                if stat.S_ISLNK(src_st.st_mode) or not stat.S_ISREG(src_st.st_mode):
+                    raise StorageSecurityError("Refusing to rename symbolic link or non-regular file.")
+
+                if target_name == old_name:
+                    return ReferenceFile(
+                        name=target_name,
+                        index=target_idx,
+                        relative_path=f"{self.storage_dir_name}/{target_name}",
+                        path=target_path,
+                        size_bytes=src_st.st_size,
+                        modified_at=src_st.st_mtime,
+                    )
+
+                # Reject collisions (including case-insensitive matches for Windows/macOS portability).
+                scan_target: int | Path = (
+                    dir_fd
+                    if (dir_fd is not None and os.scandir in os.supports_fd)
+                    else self.storage_dir
+                )
+                try:
+                    with os.scandir(scan_target) as entries:
+                        for entry in entries:
+                            if entry.name == old_name:
+                                continue
+                            if entry.name == target_name or entry.name.lower() == target_name.lower():
+                                raise ReferenceConflictError(
+                                    f"A file named '{entry.name}' already exists."
+                                )
+                except OSError as exc:
+                    raise StorageUnavailableError("Unable to inspect storage directory.") from exc
+
+                case_only_change = target_name.lower() == old_name.lower()
+                if not case_only_change:
+                    try:
+                        if dir_fd is not None:
+                            os.stat(target_name, dir_fd=dir_fd, follow_symlinks=False)
+                        else:
+                            os.lstat(target_path)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as exc:
+                        raise StorageUnavailableError("Unable to verify destination path.") from exc
+                    else:
+                        raise ReferenceConflictError(
+                            f"A file named '{target_name}' already exists."
+                        )
+
+                linked = False
+                if not case_only_change and hasattr(os, "link"):
+                    try:
+                        if dir_fd is not None and os.link in os.supports_dir_fd:
+                            os.link(old_name, target_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                        else:
+                            os.link(old_path, target_path)
+                        linked = True
+                    except FileExistsError as exc:
+                        raise ReferenceConflictError(
+                            f"A file named '{target_name}' already exists."
+                        ) from exc
+                    except OSError as exc:
+                        if exc.errno not in _LINK_FALLBACK_ERRNOS:
+                            if exc.errno == errno.ENOSPC:
+                                raise StorageFullError("Insufficient disk space while renaming.") from exc
+                            if exc.errno in (errno.EACCES, errno.EROFS):
+                                raise StorageUnavailableError("Storage directory is not writable.") from exc
+                            raise StorageError("Unable to rename reference file.") from exc
+
+                if linked:
+                    try:
+                        if dir_fd is not None:
+                            os.unlink(old_name, dir_fd=dir_fd)
+                        else:
+                            old_path.unlink()
+                    except OSError as exc:
+                        try:
+                            if dir_fd is not None:
+                                os.unlink(target_name, dir_fd=dir_fd)
+                            else:
+                                target_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise StorageError("Unable to complete file rename.") from exc
+                else:
+                    try:
+                        if dir_fd is not None and os.rename in os.supports_dir_fd:
+                            os.rename(old_name, target_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                        else:
+                            os.rename(old_path, target_path)
+                    except FileExistsError as exc:
+                        raise ReferenceConflictError(
+                            f"A file named '{target_name}' already exists."
+                        ) from exc
+                    except OSError as exc:
+                        if exc.errno == errno.ENOSPC:
+                            raise StorageFullError("Insufficient disk space while renaming.") from exc
+                        if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+                            raise StorageUnavailableError("Storage directory is not writable.") from exc
+                        raise StorageError("Unable to rename reference file.") from exc
+
+                try:
+                    final_st = (
+                        os.stat(target_name, dir_fd=dir_fd, follow_symlinks=False)
+                        if dir_fd is not None
+                        else os.lstat(target_path)
+                    )
+                except OSError as exc:
+                    raise StorageError("Renamed file could not be verified.") from exc
+
+                if stat.S_ISLNK(final_st.st_mode) or not stat.S_ISREG(final_st.st_mode):
+                    raise StorageSecurityError("Renamed target failed file integrity check.")
+
+                return ReferenceFile(
+                    name=target_name,
+                    index=target_idx,
+                    relative_path=f"{self.storage_dir_name}/{target_name}",
+                    path=target_path,
+                    size_bytes=final_st.st_size,
+                    modified_at=final_st.st_mtime,
                 )

@@ -49,6 +49,22 @@ _PNG_SAMPLES_PER_PIXEL: dict[int, int] = {
     4: 2,
     6: 4,
 }
+_MAX_PNG_CHUNKS = 4096
+_MAX_PNG_DECOMPRESSED_BYTES = 320 * 1024 * 1024
+_MAX_ANIMATED_FRAMES = 1000
+_ARCHIVE_SIGNATURES: tuple[tuple[int, bytes, str], ...] = (
+    (0, b"PK\x03\x04", "ZIP"),
+    (0, b"PK\x05\x06", "ZIP"),
+    (0, b"PK\x07\x08", "ZIP"),
+    (0, b"Rar!\x1a\x07", "RAR"),
+    (0, b"7z\xbc\xaf\x27\x1c", "7Z"),
+    (0, b"\x1f\x8b\x08", "GZIP"),
+    (0, b"BZh", "BZIP2"),
+    (0, b"\xfd7zXZ\x00", "XZ"),
+    (0, b"\x28\xb5\x2f\xfd", "ZSTD"),
+    (0, b"MSCF", "CAB"),
+    (257, b"ustar", "TAR"),
+)
 _ADAM7_PASSES: tuple[tuple[int, int, int, int], ...] = (
     (0, 0, 8, 8),
     (4, 0, 8, 8),
@@ -144,6 +160,7 @@ def _validate_png_stream(file_path: Path, config: RefdeckConfig) -> None:
             raise UnsupportedMediaError("Invalid PNG signature.")
 
         pos = 8
+        chunk_count = 0
         saw_ihdr = False
         saw_idat = False
         saw_iend = False
@@ -152,6 +169,9 @@ def _validate_png_stream(file_path: Path, config: RefdeckConfig) -> None:
         decomp = zlib.decompressobj()
 
         while pos < file_size:
+            chunk_count += 1
+            if chunk_count > _MAX_PNG_CHUNKS:
+                raise UploadValidationError("PNG exceeds maximum chunk safety limit.")
             hdr = fh.read(8)
             if len(hdr) != 8:
                 raise UploadValidationError("Truncated PNG chunk header.")
@@ -227,6 +247,12 @@ def _validate_png_stream(file_path: Path, config: RefdeckConfig) -> None:
                 expected_raw_bytes = _expected_png_raw_bytes(
                     width, height, bit_depth, color_type, interlace
                 )
+                max_allowed_raw = min(
+                    config.max_image_pixels * 8 + config.max_image_height,
+                    _MAX_PNG_DECOMPRESSED_BYTES,
+                )
+                if expected_raw_bytes > max_allowed_raw:
+                    raise UploadValidationError("PNG decoded payload exceeds safety limits.")
                 saw_ihdr = True
             elif chunk_type == b"IEND":
                 if length != 0:
@@ -370,6 +396,9 @@ def _validate_gif_file(file_path: Path, config: RefdeckConfig) -> None:
 
     saw_image = False
     saw_trailer = False
+    frame_count = 0
+    total_pixels = 0
+    max_total_pixels = config.max_image_pixels * 8
     while pos < n:
         intro = data[pos]
         pos += 1
@@ -388,6 +417,10 @@ def _validate_gif_file(file_path: Path, config: RefdeckConfig) -> None:
                 "<HHHHB", data[pos : pos + 9]
             )
             _check_dimensions(img_w, img_h, config)
+            frame_count += 1
+            total_pixels += img_w * img_h
+            if frame_count > _MAX_ANIMATED_FRAMES or total_pixels > max_total_pixels:
+                raise UploadValidationError("GIF animation exceeds frame/pixel safety limits.")
             pos += 9
             if img_packed & 0x80:
                 lct_size = 3 * (1 << ((img_packed & 0x07) + 1))
@@ -460,6 +493,9 @@ def _validate_webp_file(file_path: Path, config: RefdeckConfig) -> None:
 
     pos = 12
     saw_frame = False
+    anmf_count = 0
+    total_anmf_pixels = 0
+    max_total_pixels = config.max_image_pixels * 8
     while pos < riff_end:
         if pos + 8 > riff_end:
             raise UploadValidationError("Truncated WEBP subchunk header.")
@@ -494,6 +530,10 @@ def _validate_webp_file(file_path: Path, config: RefdeckConfig) -> None:
             anmf_w = int.from_bytes(chunk[6:9], "little") + 1
             anmf_h = int.from_bytes(chunk[9:12], "little") + 1
             _check_dimensions(anmf_w, anmf_h, config)
+            anmf_count += 1
+            total_anmf_pixels += anmf_w * anmf_h
+            if anmf_count > _MAX_ANIMATED_FRAMES or total_anmf_pixels > max_total_pixels:
+                raise UploadValidationError("WEBP animation exceeds frame/pixel safety limits.")
             saw_frame = True
 
         pos += chunk_size + (chunk_size & 1)
@@ -503,7 +543,13 @@ def _validate_webp_file(file_path: Path, config: RefdeckConfig) -> None:
 
 
 def _sniff_format(header: bytes) -> str:
-    """Identify image format strictly from magic bytes."""
+    """Identify image format strictly from magic bytes and block archive payloads."""
+    for offset, sig, archive_kind in _ARCHIVE_SIGNATURES:
+        end = offset + len(sig)
+        if len(header) >= end and header[offset:end] == sig:
+            raise UnsupportedMediaError(
+                f"Archive files ({archive_kind}) are not permitted. Only PNG, JPG, WEBP, GIF, and BMP images are allowed."
+            )
     if len(header) >= 8 and header[:8] == b"\x89PNG\r\n\x1a\n":
         return "PNG"
     if len(header) >= 3 and header[:3] == b"\xff\xd8\xff":
@@ -560,7 +606,7 @@ def validate_image_file(file_path: Path, config: RefdeckConfig) -> str:
     """Validate binary magic bytes, dimensions, structural integrity, and optional Pillow decode."""
     try:
         with open(file_path, "rb") as fh:
-            header = fh.read(32)
+            header = fh.read(512)
     except OSError as exc:
         raise UploadValidationError("Unable to inspect uploaded file.") from exc
 

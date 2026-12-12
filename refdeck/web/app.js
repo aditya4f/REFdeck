@@ -4,43 +4,30 @@
   const statusPill = document.getElementById("status-pill");
   const statusText = document.getElementById("status-text");
   const themeToggle = document.getElementById("theme-toggle");
-  const vaultPill = document.getElementById("vault-pill");
-  const vaultLabel = document.getElementById("vault-label");
-  const projectSubtitle = document.getElementById("project-subtitle");
+  const tabUploads = document.getElementById("tab-uploads");
+  const tabSettings = document.getElementById("tab-settings");
+  const panelUploads = document.getElementById("panel-uploads");
+  const panelSettings = document.getElementById("panel-config");
+
   const authCard = document.getElementById("auth-card");
   const tokenForm = document.getElementById("token-form");
   const tokenInput = document.getElementById("token-input");
+  const folderHighlight = document.getElementById("folder-highlight");
+  const projectSubtitle = document.getElementById("project-subtitle");
+  const limitsInfo = document.getElementById("limits-info");
+
   const dropZone = document.getElementById("drop-zone");
   const fileInput = document.getElementById("file-input");
-  const limitsInfo = document.getElementById("limits-info");
   const progressWrap = document.getElementById("progress-wrap");
   const progressLabel = document.getElementById("progress-label");
   const progressPercent = document.getElementById("progress-percent");
   const progressBar = document.getElementById("progress-bar");
   const feedbackBox = document.getElementById("feedback-box");
-  const recentCard = document.getElementById("recent-card");
-  const recentList = document.getElementById("recent-list");
-  const recentViewAll = document.getElementById("recent-view-all");
+
   const refCount = document.getElementById("ref-count");
-  const uploadTabCount = document.getElementById("upload-tab-count");
-  const navFilesCount = document.getElementById("nav-files-count");
+  const copyAllBtn = document.getElementById("copy-all-btn");
   const emptyState = document.getElementById("empty-state");
   const referenceList = document.getElementById("reference-list");
-  const refreshBtn = document.getElementById("refresh-btn");
-  const copyAllBtn = document.getElementById("copy-all-btn");
-  const copyAllHomeBtn = document.getElementById("copy-all-home-btn");
-  const pasteBtn = document.getElementById("paste-btn");
-  const gotoFilesBtn = document.getElementById("goto-files-btn");
-  const gotoConfigBtn = document.getElementById("goto-config-btn");
-
-  const panelUpload = document.getElementById("panel-upload");
-  const panelFiles = document.getElementById("panel-files");
-  const panelConfig = document.getElementById("panel-config");
-  const navUpload = document.getElementById("nav-upload");
-  const navFiles = document.getElementById("nav-files");
-  const navPick = document.getElementById("nav-pick");
-  const navCopyLatest = document.getElementById("nav-copy-latest");
-  const navConfig = document.getElementById("nav-config");
 
   const toggleButtons = Array.from(document.querySelectorAll(".toggle-pill"));
   const limitsForm = document.getElementById("limits-form");
@@ -54,8 +41,10 @@
 
   let sessionToken = "";
   let uploadInFlight = false;
+  let sessionActive = false;
   let cachedRefs = [];
   let sessionMeta = null;
+  let editingFile = null;
   let cleanConfirmPending = false;
 
   function extractInitialToken() {
@@ -63,13 +52,9 @@
     const queryToken = searchParams.get("token");
     if (queryToken) {
       try {
-        window.history.replaceState(
-          null,
-          "",
-          "/#token=" + encodeURIComponent(queryToken)
-        );
+        window.history.replaceState(null, "", "/#token=" + encodeURIComponent(queryToken));
       } catch (_) {
-        // Ignore history restrictions.
+        // Ignore browser history restrictions.
       }
       return queryToken;
     }
@@ -77,8 +62,7 @@
     const hashRaw = window.location.hash.startsWith("#")
       ? window.location.hash.slice(1)
       : window.location.hash;
-    const hashParams = new URLSearchParams(hashRaw);
-    return hashParams.get("token") || "";
+    return new URLSearchParams(hashRaw).get("token") || "";
   }
 
   function applyTheme(dark) {
@@ -86,17 +70,13 @@
   }
 
   function switchTab(tabName) {
-    const tabs = {
-      upload: [panelUpload, navUpload],
-      files: [panelFiles, navFiles],
-      config: [panelConfig, navConfig],
-    };
-    for (const [key, pair] of Object.entries(tabs)) {
-      const active = key === tabName;
-      pair[0].classList.toggle("hidden", !active);
-      pair[1].classList.toggle("active", active);
-    }
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    const showUploads = tabName === "uploads";
+    panelUploads.classList.toggle("hidden", !showUploads);
+    panelSettings.classList.toggle("hidden", showUploads);
+    tabUploads.classList.toggle("active", showUploads);
+    tabSettings.classList.toggle("active", !showUploads);
+    tabUploads.setAttribute("aria-selected", showUploads ? "true" : "false");
+    tabSettings.setAttribute("aria-selected", showUploads ? "false" : "true");
   }
 
   function setStatus(text, state) {
@@ -104,8 +84,12 @@
     statusPill.className = "pill pill-green status-pill";
     if (state === "error") {
       statusPill.classList.add("status-error");
+      sessionActive = false;
     } else if (state === "connecting") {
       statusPill.classList.add("status-connecting");
+      sessionActive = false;
+    } else {
+      sessionActive = true;
     }
   }
 
@@ -126,16 +110,26 @@
     return (bytes / (1024 * 1024)).toFixed(1) + " MB";
   }
 
-  function authHeaders() {
-    return { "X-REFdeck-Token": sessionToken };
+  function splitFilename(name) {
+    const dotIdx = name.lastIndexOf(".");
+    if (dotIdx <= 0) return { stem: name, ext: "" };
+    return { stem: name.slice(0, dotIdx), ext: name.slice(dotIdx) };
   }
 
   async function apiRequest(path, options) {
     const opts = Object.assign({}, options || {});
-    opts.headers = Object.assign({}, authHeaders(), opts.headers || {});
+    opts.headers = Object.assign({ "X-REFdeck-Token": sessionToken }, opts.headers || {});
     opts.credentials = "same-origin";
 
-    const response = await fetch(path, opts);
+    let response;
+    try {
+      response = await fetch(path, opts);
+    } catch (_) {
+      setStatus("Disconnected", "error");
+      renderReferences(cachedRefs);
+      throw new Error("REFdeck server session is offline.");
+    }
+
     let data = null;
     try {
       data = await response.json();
@@ -152,7 +146,6 @@
       const msg = (data && data.detail) || "Request failed (" + response.status + ").";
       const err = new Error(msg);
       err.status = response.status;
-      err.data = data;
       throw err;
     }
     return data;
@@ -195,7 +188,7 @@
       setTimeout(() => {
         button.textContent = original;
         button.classList.remove("copied-pop");
-      }, 1300);
+      }, 1200);
     } else if (!copied) {
       showBanner(
         fallbackBanner || feedbackBox,
@@ -208,7 +201,10 @@
   function buildReferenceItem(item, index) {
     const li = document.createElement("li");
     li.className = "reference-item";
-    li.style.animationDelay = Math.min(index, 8) * 30 + "ms";
+    li.style.animationDelay = Math.min(index, 8) * 25 + "ms";
+
+    const mainRow = document.createElement("div");
+    mainRow.className = "ref-main-row";
 
     const info = document.createElement("div");
     info.className = "ref-info";
@@ -235,66 +231,179 @@
       copyText(item.path || item.relative_path, copyBtn, feedbackBox);
     });
 
+    const renameBtn = document.createElement("button");
+    renameBtn.type = "button";
+    renameBtn.className = "neo-btn pill-blue btn-sm";
+    renameBtn.textContent = "Rename";
+    renameBtn.disabled = !sessionActive;
+    renameBtn.addEventListener("click", () => {
+      editingFile = editingFile === item.name ? null : item.name;
+      renderReferences(cachedRefs);
+    });
+
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "neo-btn pill-pink btn-sm";
     delBtn.textContent = "Delete";
+    delBtn.disabled = !sessionActive;
     delBtn.addEventListener("click", () => {
       deleteReference(item.name, delBtn);
     });
 
     controls.appendChild(copyBtn);
+    controls.appendChild(renameBtn);
     controls.appendChild(delBtn);
 
-    li.appendChild(info);
-    li.appendChild(controls);
+    mainRow.appendChild(info);
+    mainRow.appendChild(controls);
+    li.appendChild(mainRow);
+
+    if (editingFile === item.name && sessionActive) {
+      const parts = splitFilename(item.name);
+      const form = document.createElement("form");
+      form.className = "rename-form";
+
+      const inputGroup = document.createElement("div");
+      inputGroup.className = "rename-input-group";
+
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "rename-input";
+      input.value = parts.stem;
+      input.maxLength = 100;
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.setAttribute("aria-label", "New filename for " + item.name);
+
+      const extBadge = document.createElement("span");
+      extBadge.className = "rename-ext";
+      extBadge.textContent = parts.ext;
+
+      inputGroup.appendChild(input);
+      inputGroup.appendChild(extBadge);
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "submit";
+      saveBtn.className = "neo-btn pill-green btn-sm";
+      saveBtn.textContent = "Save";
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "neo-btn pill-white btn-sm";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", () => {
+        editingFile = null;
+        renderReferences(cachedRefs);
+      });
+
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          editingFile = null;
+          renderReferences(cachedRefs);
+        }
+      });
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const candidate = input.value.trim();
+        if (!candidate) {
+          showBanner(feedbackBox, "Filename cannot be empty.", "error");
+          input.focus();
+          return;
+        }
+        saveBtn.disabled = true;
+        cancelBtn.disabled = true;
+        input.disabled = true;
+        await renameReference(item.name, candidate, parts.ext);
+      });
+
+      form.appendChild(inputGroup);
+      form.appendChild(saveBtn);
+      form.appendChild(cancelBtn);
+      li.appendChild(form);
+
+      queueMicrotask(() => {
+        input.focus();
+        input.select();
+      });
+    }
+
     return li;
   }
 
   function renderReferences(items) {
     cachedRefs = items.slice();
+    if (editingFile && !cachedRefs.some((item) => item.name === editingFile)) {
+      editingFile = null;
+    }
+
     const count = items.length;
     const totalBytes = items.reduce((acc, item) => acc + (item.size_bytes || 0), 0);
 
     refCount.textContent = String(count);
-    uploadTabCount.textContent = String(count);
-    navFilesCount.textContent = String(count);
-    vaultLabel.textContent =
-      (sessionMeta && sessionMeta.storage_dir_name ? sessionMeta.storage_dir_name + "/" : "refds/") +
-      (count > 0 ? " (" + count + ")" : "");
+    copyAllBtn.classList.toggle("hidden", count === 0);
 
     if (sessionMeta) {
       setStatus("Connected · " + formatBytes(totalBytes), "connected");
     }
 
     referenceList.textContent = "";
-    recentList.textContent = "";
-
     if (count === 0) {
       emptyState.classList.remove("hidden");
-      recentCard.classList.add("hidden");
       return;
     }
 
     emptyState.classList.add("hidden");
-    recentCard.classList.remove("hidden");
-
     items.forEach((item, idx) => {
       referenceList.appendChild(buildReferenceItem(item, idx));
     });
+  }
 
-    const recentSlice = items.slice(-2).reverse();
-    recentSlice.forEach((item, idx) => {
-      recentList.appendChild(buildReferenceItem(item, idx));
-    });
+  async function renameReference(oldName, newStemOrName, ext) {
+    if (!sessionActive) {
+      showBanner(feedbackBox, "REFdeck session is not active.", "error");
+      return;
+    }
+    const targetInput =
+      ext && newStemOrName.toLowerCase().endsWith(ext.toLowerCase())
+        ? newStemOrName
+        : newStemOrName + ext;
+
+    try {
+      const data = await apiRequest("/api/references/rename", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ old_name: oldName, new_name: targetInput }),
+      });
+      editingFile = null;
+      const renamed = data.renamed || {};
+      showBanner(
+        feedbackBox,
+        "Renamed " + oldName + " -> " + (renamed.path || renamed.name || targetInput),
+        "success"
+      );
+      await refreshReferences();
+    } catch (err) {
+      showBanner(feedbackBox, err.message || "Failed to rename image.", "error");
+      if (err.status === 404) {
+        editingFile = null;
+        await refreshReferences();
+      } else {
+        renderReferences(cachedRefs);
+      }
+    }
   }
 
   async function deleteReference(filename, button) {
+    if (!sessionActive) return;
     button.disabled = true;
     try {
       await apiRequest("/api/references/" + encodeURIComponent(filename), {
         method: "DELETE",
       });
+      if (editingFile === filename) {
+        editingFile = null;
+      }
       showBanner(feedbackBox, "Deleted " + filename, "success");
     } catch (err) {
       if (err.status === 404) {
@@ -314,7 +423,9 @@
       renderReferences(data.references || []);
     } catch (err) {
       if (err.status !== 401) {
+        setStatus("Disconnected", "error");
         showBanner(feedbackBox, err.message || "Unable to load uploaded references.", "error");
+        renderReferences(cachedRefs);
       }
     }
   }
@@ -336,7 +447,7 @@
       inputMaxFiles.value = String(settings.max_files_per_request);
     }
     updateLimitsSummary(settings);
-    renderCommandCheatSheet(settings);
+    renderCommandsList();
   }
 
   function updateLimitsSummary(settings) {
@@ -349,46 +460,24 @@
       settings && typeof settings.rename_enabled === "boolean"
         ? settings.rename_enabled
         : sessionMeta.rename_enabled;
-    limitsInfo.textContent =
-      "Up to " +
-      maxMb +
-      " MB per image \u00b7 Smart rename: " +
-      (renameOn ? "ON" : "OFF") +
-      ".";
+    limitsInfo.textContent = "Up to " + maxMb + " MB · Smart rename: " + (renameOn ? "ON" : "OFF");
   }
 
-  function renderCommandCheatSheet(settings) {
+  function renderCommandsList() {
     cmdList.textContent = "";
-    const port = (sessionMeta && sessionMeta.port) || 8765;
-    const nextRename = settings && settings.rename_enabled ? "OFF" : "ON";
-    const commands = [
-      {
-        cmd: "rdrename " + nextRename,
-        desc: "Toggle smart rename (" + (settings && settings.rename_enabled ? "currently ON" : "currently OFF") + ")",
-      },
-      {
-        cmd: "rdlist --paths",
-        desc: "Print absolute paths of all saved references",
-      },
-      {
-        cmd: "rdclip",
-        desc: "Copy the newest reference path to clipboard",
-      },
-      {
-        cmd: "rdclean --all",
-        desc: "Remove all REFdeck-managed files in refds/",
-      },
-      {
-        cmd: "rdconfig",
-        desc: "View or change persistent REFdeck settings",
-      },
-      {
-        cmd: "ssh -L " + port + ":127.0.0.1:" + port + " user@remote-host",
-        desc: "Forward this session port over SSH",
-      },
-    ];
+    const entries =
+      sessionMeta && Array.isArray(sessionMeta.commands) && sessionMeta.commands.length > 0
+        ? sessionMeta.commands
+        : [
+            { command: "refdeck", description: "Launch local upload server", aliases: [] },
+            { command: "rdrename ON", description: "Toggle smart naming ON/OFF", aliases: [] },
+            { command: "rdlist --paths", description: "List uploaded references", aliases: [] },
+            { command: "rdclip", description: "Copy newest reference path", aliases: [] },
+            { command: "rdclean --all", description: "Remove managed files in refds/", aliases: [] },
+            { command: "rdconfig", description: "Manage settings and CLI commands", aliases: [] },
+          ];
 
-    for (const entry of commands) {
+    for (const entry of entries) {
       const li = document.createElement("li");
       li.className = "cmd-item";
 
@@ -397,11 +486,15 @@
 
       const codeEl = document.createElement("span");
       codeEl.className = "cmd-code";
-      codeEl.textContent = entry.cmd;
+      const aliasText =
+        entry.aliases && entry.aliases.length > 0
+          ? " (aliases: " + entry.aliases.join(", ") + ")"
+          : "";
+      codeEl.textContent = entry.command + aliasText;
 
       const descEl = document.createElement("span");
       descEl.className = "cmd-desc";
-      descEl.textContent = entry.desc;
+      descEl.textContent = entry.description || "";
 
       meta.appendChild(codeEl);
       meta.appendChild(descEl);
@@ -411,7 +504,7 @@
       copyBtn.className = "neo-btn pill-white btn-sm";
       copyBtn.textContent = "Copy";
       copyBtn.addEventListener("click", () => {
-        copyText(entry.cmd, copyBtn, configFeedback);
+        copyText(entry.command, copyBtn, configFeedback);
       });
 
       li.appendChild(meta);
@@ -441,13 +534,17 @@
       return;
     }
 
-    setStatus("Connecting…", "connecting");
+    setStatus("Connecting", "connecting");
     try {
       const session = await apiRequest("/api/session");
       sessionMeta = session;
+      sessionActive = true;
       authCard.classList.add("hidden");
       if (session.project_name) {
-        projectSubtitle.textContent = "Project: " + session.project_name;
+        projectSubtitle.textContent = session.project_name;
+      }
+      if (session.storage_dir_name) {
+        folderHighlight.textContent = session.storage_dir_name + "/";
       }
       applySettingsToUI(session.settings || { rename_enabled: session.rename_enabled });
       await refreshReferences();
@@ -482,7 +579,7 @@
     progressBar.style.width = "0%";
     progressPercent.textContent = "0%";
     progressLabel.textContent =
-      "Uploading " + files.length + (files.length === 1 ? " image…" : " images…");
+      "Uploading " + files.length + (files.length === 1 ? " image" : " images");
 
     const formData = new FormData();
     for (const file of files) {
@@ -525,21 +622,12 @@
         const folder =
           (sessionMeta && sessionMeta.storage_dir_name ? sessionMeta.storage_dir_name : "refds") + "/";
         if (uploaded.length > 0) {
-          lines.push(
-            "Saved " +
-              uploaded.map((item) => item.name).join(", ") +
-              " into " +
-              folder
-          );
+          lines.push("Saved " + uploaded.map((item) => item.name).join(", ") + " into " + folder);
         }
         for (const err of errors) {
           lines.push("Skipped " + err.original_name + ": " + err.error);
         }
-        showBanner(
-          feedbackBox,
-          lines.join("\n"),
-          errors.length > 0 ? "warning" : "success"
-        );
+        showBanner(feedbackBox, lines.join("\n"), errors.length > 0 ? "warning" : "success");
         await refreshReferences();
       } else {
         const errLines = [];
@@ -559,65 +647,35 @@
         if (!uploadInFlight) {
           progressWrap.classList.add("hidden");
         }
-      }, 700);
+      }, 650);
     };
 
     xhr.onerror = () => {
       uploadInFlight = false;
       fileInput.value = "";
+      setStatus("Disconnected", "error");
       progressWrap.classList.add("hidden");
-      showBanner(feedbackBox, "Network error while uploading. Is REFdeck still running?", "error");
+      renderReferences(cachedRefs);
+      showBanner(feedbackBox, "Server connection lost while uploading.", "error");
     };
 
     xhr.onabort = () => {
       uploadInFlight = false;
       fileInput.value = "";
       progressWrap.classList.add("hidden");
-      showBanner(feedbackBox, "Upload aborted.", "warning");
+      showBanner(feedbackBox, "Upload canceled.", "warning");
     };
 
     xhr.send(formData);
   }
 
-  async function pasteImageFromClipboard() {
-    if (navigator.clipboard && navigator.clipboard.read) {
-      try {
-        const clipItems = await navigator.clipboard.read();
-        const extracted = [];
-        for (const clipItem of clipItems) {
-          for (const mime of clipItem.types) {
-            if (mime.startsWith("image/")) {
-              const blob = await clipItem.getType(mime);
-              const ext = mime.split("/")[1] || "png";
-              extracted.push(new File([blob], "pasted." + ext, { type: mime }));
-            }
-          }
-        }
-        if (extracted.length > 0) {
-          uploadFiles(extracted);
-          return;
-        }
-        showBanner(feedbackBox, "No image found in clipboard. Copy an image first or use Ctrl+V.", "warning");
-        return;
-      } catch (_) {
-        // Permission denied or unsupported in mobile HTTP context; fall through.
-      }
-    }
-    showBanner(
-      feedbackBox,
-      "Press Ctrl+V directly on this page or tap 'Choose Images' to pick from your gallery.",
-      "warning"
-    );
-  }
-
-  // Event wiring
   themeToggle.addEventListener("click", () => {
     const nextDark = !document.body.classList.contains("theme-dark");
     applyTheme(nextDark);
     try {
       window.sessionStorage.setItem("refdeck_dark", nextDark ? "1" : "0");
     } catch (_) {
-      // Ignore.
+      // Ignore storage failures.
     }
   });
 
@@ -626,44 +684,20 @@
       applyTheme(true);
     }
   } catch (_) {
-    // Ignore.
+    // Ignore storage failures.
   }
 
-  navUpload.addEventListener("click", () => switchTab("upload"));
-  navFiles.addEventListener("click", () => switchTab("files"));
-  navConfig.addEventListener("click", () => switchTab("config"));
-  vaultPill.addEventListener("click", () => switchTab("files"));
-  gotoFilesBtn.addEventListener("click", () => switchTab("files"));
-  recentViewAll.addEventListener("click", () => switchTab("files"));
-  gotoConfigBtn.addEventListener("click", () => switchTab("config"));
-
-  navPick.addEventListener("click", () => fileInput.click());
-  navCopyLatest.addEventListener("click", () => {
-    if (cachedRefs.length === 0) {
-      showBanner(feedbackBox, "No uploaded files to copy yet.", "warning");
-      switchTab("upload");
-      return;
-    }
-    const latest = cachedRefs[cachedRefs.length - 1];
-    copyText(latest.path || latest.relative_path, null, feedbackBox);
-    showBanner(feedbackBox, "Copied latest path:\n" + (latest.path || latest.relative_path), "success");
-    switchTab("upload");
-  });
+  tabUploads.addEventListener("click", () => switchTab("uploads"));
+  tabSettings.addEventListener("click", () => switchTab("settings"));
 
   copyAllBtn.addEventListener("click", () => {
     const all = cachedRefs.map((r) => r.path || r.relative_path).join("\n");
     copyText(all, copyAllBtn, feedbackBox);
   });
 
-  copyAllHomeBtn.addEventListener("click", () => {
-    const all = cachedRefs.map((r) => r.path || r.relative_path).join("\n");
-    copyText(all, copyAllHomeBtn, feedbackBox);
-  });
-
-  pasteBtn.addEventListener("click", pasteImageFromClipboard);
-
   window.addEventListener("paste", (event) => {
     if (!event.clipboardData || !event.clipboardData.files) return;
+    if (document.activeElement && document.activeElement.tagName === "INPUT") return;
     const imgs = Array.from(event.clipboardData.files).filter((f) =>
       (f.type || "").startsWith("image/")
     );
@@ -682,7 +716,7 @@
     try {
       window.history.replaceState(null, "", "/#token=" + encodeURIComponent(sessionToken));
     } catch (_) {
-      // Ignore.
+      // Ignore browser history restrictions.
     }
     hideBanner(feedbackBox);
     await connectSession();
@@ -722,8 +756,6 @@
       uploadFiles(event.dataTransfer.files);
     }
   });
-
-  refreshBtn.addEventListener("click", refreshReferences);
 
   for (const btn of toggleButtons) {
     btn.addEventListener("click", async () => {

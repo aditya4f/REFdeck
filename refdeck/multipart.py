@@ -158,7 +158,6 @@ class _BoundedBodyReader:
             if chunk_size < 0:
                 raise MultipartValidationError("Invalid chunk size.")
             if chunk_size == 0:
-                # Drain trailing empty line / trailers cleanly.
                 while True:
                     trailer = self.stream.readline(1024)
                     if not trailer or trailer in (b"\r\n", b"\n"):
@@ -222,7 +221,6 @@ def parse_multipart_stream(
                 return True
         return True
 
-    # Find initial boundary.
     while True:
         idx = buf.find(first_marker)
         if idx != -1:
@@ -256,7 +254,6 @@ def parse_multipart_stream(
                     f"Too many multipart sections (maximum {max_files_per_request} files)."
                 )
 
-            # Read part headers up to \r\n\r\n.
             while True:
                 hdr_end = buf.find(b"\r\n\r\n")
                 if hdr_end != -1:
@@ -274,7 +271,7 @@ def parse_multipart_stream(
             field_name, filename, part_content_type = _parse_part_headers(header_bytes)
 
             if filename is None:
-                # Non-file form field: discard safely within bound.
+                # Discard non-file fields without writing to disk.
                 field_bytes = 0
                 while True:
                     d_idx = buf.find(part_delim)
@@ -406,7 +403,6 @@ def parse_multipart_stream(
                         )
                     )
 
-            # Determine if this was the closing boundary or if another part follows.
             if not fill_at_least(2):
                 raise MultipartValidationError("Truncated multipart closing boundary.")
             if buf[:2] == b"--":
