@@ -21,6 +21,7 @@ from refdeck.commands_config import (
     render_shell_aliases,
 )
 from refdeck.config import (
+    ACTIVE_SESSION_TEMP_MIN_AGE_SECONDS,
     DEFAULT_USER_SETTINGS,
     PREVIEWABLE_IMAGE_FORMATS,
     STORAGE_DIR_NAME,
@@ -30,6 +31,7 @@ from refdeck.config import (
     save_user_settings,
     validate_storage_dir_name,
 )
+from refdeck.session import get_active_session
 from refdeck.storage import (
     ReferenceFile,
     StorageError,
@@ -96,14 +98,34 @@ def resolve_storage_name(override: str | None = None) -> str:
 def _open_existing_storage(
     directory: Path | None,
     storage_name: str | None = None,
+    *,
+    read_only: bool = False,
 ) -> StorageManager | None:
-    """Open StorageManager only if storage directory already exists in directory."""
+    """Open StorageManager only if storage directory already exists in directory.
+
+    `read_only=True` (list/clip) avoids write probes and temp sweeps so inspection
+    works on read-only folders and never mutates storage.
+    """
     resolved_name = resolve_storage_name(storage_name)
     target = (directory if directory is not None else Path.cwd()).resolve()
     storage_path = target / resolved_name
     if not storage_path.exists() and not storage_path.is_symlink():
         return None
-    return StorageManager(project_dir=target, storage_dir_name=resolved_name)
+    return StorageManager(project_dir=target, storage_dir_name=resolved_name, read_only=read_only)
+
+
+def _explicit_temp_clean_age(storage: StorageManager) -> int:
+    """Return the minimum temp-file age for explicit cleanup.
+
+    With no server running every temp file is an orphan (age 0). If a REFdeck
+    server is active for this project, recently written temp files may belong to
+    an in-flight upload, so only stale ones are removed.
+    """
+    try:
+        active = get_active_session(storage.project_dir, cleanup_stale=False)
+    except Exception:
+        active = None
+    return ACTIVE_SESSION_TEMP_MIN_AGE_SECONDS if active is not None else 0
 
 
 def format_reference_copy_value(ref: ReferenceFile, fmt_mode: str = "abs") -> str:
@@ -192,7 +214,7 @@ def run_rdlist(argv: list[str] | None = None) -> int:
 
     try:
         storage_name = resolve_storage_name(args.storage)
-        storage = _open_existing_storage(args.directory, storage_name)
+        storage = _open_existing_storage(args.directory, storage_name, read_only=True)
         refs = (
             storage.list_references(
                 group=args.group,
@@ -371,8 +393,17 @@ def run_rdclean(argv: list[str] | None = None) -> int:
 
     try:
         if args.temps and not args.all and not args.filenames and not args.older_than:
-            removed = storage.cleanup_abandoned_temp_files(0)
-            print_status("ok", f"removed {removed} temporary upload file(s) from {storage_name}/")
+            temp_age = _explicit_temp_clean_age(storage)
+            removed = storage.cleanup_abandoned_temp_files(temp_age)
+            hint = (
+                f"a REFdeck server is running here; temp files newer than "
+                f"{temp_age // 60} min were kept to protect in-flight uploads"
+                if temp_age
+                else None
+            )
+            print_status(
+                "ok", f"removed {removed} temporary upload file(s) from {storage_name}/", hint=hint
+            )
             return 0
 
         if args.older_than:
@@ -408,7 +439,7 @@ def run_rdclean(argv: list[str] | None = None) -> int:
                 except StorageError as exc:
                     print_status("warn", f"skipped {ref.ref_key}: {exc}")
             if args.temps:
-                storage.cleanup_abandoned_temp_files(0)
+                storage.cleanup_abandoned_temp_files(_explicit_temp_clean_age(storage))
             print_status("ok", f"deleted {deleted_count} reference file(s) older than {args.older_than}")
             return 0
 
@@ -416,7 +447,7 @@ def run_rdclean(argv: list[str] | None = None) -> int:
             refs = storage.list_references(group=args.group)
             if not refs:
                 if args.temps:
-                    removed = storage.cleanup_abandoned_temp_files(0)
+                    removed = storage.cleanup_abandoned_temp_files(_explicit_temp_clean_age(storage))
                     print_status("ok", f"removed {removed} temporary file(s); {storage_name}/ is empty")
                     return 0
                 emit_lines([f"{storage_name}/ is already empty."])
@@ -443,7 +474,7 @@ def run_rdclean(argv: list[str] | None = None) -> int:
                 except StorageError as exc:
                     print_status("warn", f"skipped {ref.ref_key}: {exc}")
             if args.temps:
-                storage.cleanup_abandoned_temp_files(0)
+                storage.cleanup_abandoned_temp_files(_explicit_temp_clean_age(storage))
             print_status("ok", f"deleted {deleted_count} reference file(s) from {storage_name}/")
             return 0
 
@@ -457,7 +488,7 @@ def run_rdclean(argv: list[str] | None = None) -> int:
                 print_error(f"{name}: {exc}")
                 exit_code = 1
         if args.temps:
-            storage.cleanup_abandoned_temp_files(0)
+            storage.cleanup_abandoned_temp_files(_explicit_temp_clean_age(storage))
         return exit_code
     except Exception as exc:
         print_unexpected_error(exc, verbose=bool(args.verbose))
@@ -713,7 +744,7 @@ def run_rdclip(argv: list[str] | None = None) -> int:
 
     try:
         storage_name = resolve_storage_name(args.storage)
-        storage = _open_existing_storage(args.directory, storage_name)
+        storage = _open_existing_storage(args.directory, storage_name, read_only=True)
     except ValueError as exc:
         print_error(str(exc))
         return 1

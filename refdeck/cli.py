@@ -32,8 +32,11 @@ from refdeck.rename_cli import run_rdrename
 from refdeck.security import generate_session_token
 from refdeck.server import RefdeckHTTPServer, create_server
 from refdeck.session import (
+    SessionRecord,
     build_session_record,
     get_active_session,
+    is_port_reachable,
+    is_process_alive,
     remove_session_record,
     write_session_record,
 )
@@ -541,11 +544,12 @@ def run_status(argv: list[str] | None = None) -> int:
     storage_state = "not initialized"
     if storage_path.is_dir() and not storage_path.is_symlink():
         try:
-            mgr = StorageManager(resolved_proj, storage_dir_name=storage_name)
+            # Inspection only: never create, probe-write, or sweep temp files.
+            mgr = StorageManager(resolved_proj, storage_dir_name=storage_name, read_only=True)
             refs = mgr.list_references()
             groups = mgr.list_groups()
             ref_count = len(refs)
-            storage_state = "ready"
+            storage_state = "ready" if os.access(storage_path, os.W_OK) else "ready, read-only"
         except StorageError as exc:
             storage_state = f"unavailable ({exc})"
     elif storage_path.is_symlink():
@@ -709,6 +713,24 @@ def _render_startup_summary(
     return lines
 
 
+def _restore_previous_session(previous: SessionRecord | None) -> None:
+    """After a `--force` instance exits, re-register the original server if it still runs.
+
+    The forced instance overwrites the per-project session record; without this the
+    original server would become invisible to `status`/`open` once we stop.
+    """
+    if previous is None or previous.pid == os.getpid():
+        return
+    if not (is_process_alive(previous.pid) and is_port_reachable(previous.host, previous.port)):
+        return
+    if get_active_session(Path(previous.project_dir), cleanup_stale=False) is not None:
+        return
+    try:
+        write_session_record(previous)
+    except OSError:
+        pass
+
+
 def _run_serve_impl(args: argparse.Namespace) -> int:
     target_dir = args.directory if args.directory is not None else Path.cwd()
 
@@ -866,6 +888,7 @@ def _run_serve_impl(args: argparse.Namespace) -> int:
     finally:
         if session_written:
             remove_session_record(storage.project_dir, expected_pid=os.getpid())
+            _restore_previous_session(existing)
         if server is None:
             try:
                 sock.close()

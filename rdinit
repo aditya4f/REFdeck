@@ -172,16 +172,28 @@ pick_bin_dir() {
 link_command() {
     target="$1"
     dest="$2"
-    if [ -e "$dest" ] && [ ! -L "$dest" ]; then
+    # Only replace our own link/wrapper; never clobber an unrelated program.
+    if [ -L "$dest" ]; then
+        case "$(readlink "$dest" 2>/dev/null || true)" in
+            *rdinit*) ;;
+            *)
+                printf 'warn: %s exists and is not a REFdeck link; leaving it unchanged.\n' "$dest" >&2
+                return 0
+                ;;
+        esac
+    elif [ -e "$dest" ]; then
+        if ! grep -q 'rdinit' "$dest" 2>/dev/null; then
+            printf 'warn: %s exists and is not a REFdeck wrapper; leaving it unchanged.\n' "$dest" >&2
+            return 0
+        fi
         rm -f "$dest" 2>/dev/null || true
     fi
     if ln -sfn "$target" "$dest" 2>/dev/null; then
         return 0
     fi
-    cat >"$dest" <<EOF
-#!/usr/bin/env sh
-exec "$target" "\$@"
-EOF
+    # Single-quote the target so paths with spaces, quotes or '$' stay intact.
+    quoted_target="'$(printf '%s' "$target" | sed "s/'/'\\\\''/g")'"
+    printf '#!/usr/bin/env sh\n# REFdeck rdinit wrapper\nexec %s "$@"\n' "$quoted_target" >"$dest"
     chmod +x "$dest"
 }
 

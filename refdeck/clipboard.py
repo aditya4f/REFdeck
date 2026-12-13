@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+
+# Termux:API dispatches through the Android app and often needs >1.5 s on a cold
+# start; a short timeout produced spurious "timed out" clipboard failures.
+TERMUX_CLIPBOARD_TIMEOUT_SECONDS = 5.0
 import platform
 import shutil
 import subprocess
@@ -107,7 +111,12 @@ def copy_text(text: str) -> ClipboardResult:
     # Prefer Termux clipboard integration whenever termux-clipboard-set is available.
     termux_cmd = shutil.which("termux-clipboard-set")
     if termux_cmd:
-        return _run_clipboard_command([termux_cmd], "termux-clipboard-set", text)
+        return _run_clipboard_command(
+            [termux_cmd],
+            "termux-clipboard-set",
+            text,
+            timeout_seconds=TERMUX_CLIPBOARD_TIMEOUT_SECONDS,
+        )
 
     system = platform.system()
 

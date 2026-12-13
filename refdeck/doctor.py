@@ -12,12 +12,14 @@ import platform
 import shutil
 import socket
 import sys
+import time
 from typing import Any
 
 from refdeck import __version__
 from refdeck.clipboard import detect_clipboard_backend
 from refdeck.commands_config import CommandConfigError, load_commands_config
 from refdeck.config import (
+    ACTIVE_SESSION_TEMP_MIN_AGE_SECONDS,
     DEFAULT_HOST,
     TEMP_FILE_PREFIX,
     get_settings_path,
@@ -146,22 +148,42 @@ def collect_diagnostics(
             )
         elif storage_path.exists():
             try:
-                mgr = StorageManager(resolved_proj, storage_dir_name=storage_name)
+                # Diagnostics are non-destructive: no probe writes or temp sweeps.
+                mgr = StorageManager(resolved_proj, storage_dir_name=storage_name, read_only=True)
                 refs = mgr.list_references()
                 groups = mgr.list_groups()
-                abandoned = [
-                    p
-                    for p in mgr.storage_dir.iterdir()
-                    if p.name.startswith(TEMP_FILE_PREFIX)
-                ]
+                # Temp files of an in-flight upload on a running server are not leftovers.
+                server_active = get_active_session(resolved_proj, cleanup_stale=False) is not None
+                min_age = ACTIVE_SESSION_TEMP_MIN_AGE_SECONDS if server_active else 0
+                now = time.time()
+                abandoned = []
+                for p in mgr.storage_dir.iterdir():
+                    if not p.name.startswith(TEMP_FILE_PREFIX):
+                        continue
+                    try:
+                        if min_age and now - p.lstat().st_mtime < min_age:
+                            continue
+                    except OSError:
+                        continue
+                    abandoned.append(p)
                 grp_note = f", {len(groups)} group(s)" if groups else ""
-                checks.append(
-                    DiagnosticCheck(
-                        "storage",
-                        "ok",
-                        f"{mgr.storage_dir}/ ({len(refs)} reference(s){grp_note})",
+                if os.access(mgr.storage_dir, os.W_OK):
+                    checks.append(
+                        DiagnosticCheck(
+                            "storage",
+                            "ok",
+                            f"{mgr.storage_dir}/ ({len(refs)} reference(s){grp_note})",
+                        )
                     )
-                )
+                else:
+                    checks.append(
+                        DiagnosticCheck(
+                            "storage",
+                            "fail",
+                            f"{mgr.storage_dir}/ is not writable ({len(refs)} reference(s){grp_note})",
+                            "ensure storage directory is writable",
+                        )
+                    )
                 if abandoned:
                     checks.append(
                         DiagnosticCheck(
@@ -191,6 +213,14 @@ def collect_diagnostics(
 
         # 5. .gitignore inspection
         gi_path = resolved_proj / ".gitignore"
+        gi_content: str | None = None
+        gi_read_error: OSError | None = None
+        if not gi_path.is_symlink() and gi_path.is_file():
+            try:
+                gi_content = gi_path.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                gi_read_error = exc
+
         if gi_path.is_symlink():
             checks.append(
                 DiagnosticCheck(
@@ -200,9 +230,17 @@ def collect_diagnostics(
                     f"add '{storage_name}/' manually",
                 )
             )
-        elif gi_path.is_file():
-            content = gi_path.read_text(encoding="utf-8", errors="replace")
-            entries = {line.strip().strip("/") for line in content.splitlines() if line.strip() and not line.strip().startswith("#")}
+        elif gi_read_error is not None:
+            checks.append(
+                DiagnosticCheck(
+                    "gitignore",
+                    "warn",
+                    f"cannot read .gitignore ({gi_read_error.strerror or gi_read_error})",
+                    f"check permissions or add '{storage_name}/' manually",
+                )
+            )
+        elif gi_content is not None:
+            entries = {line.strip().strip("/") for line in gi_content.splitlines() if line.strip() and not line.strip().startswith("#")}
             if storage_name in entries:
                 checks.append(DiagnosticCheck("gitignore", "ok", f"lists '{storage_name}/'"))
             else:

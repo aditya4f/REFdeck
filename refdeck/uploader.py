@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+import mmap
 import os
 from pathlib import Path, PurePosixPath
 import re
 import struct
 import threading
+from typing import Iterator
 import warnings
 import xml.etree.ElementTree as ET
 import zipfile
@@ -25,6 +28,7 @@ from refdeck.naming import resolve_target_stem
 from refdeck.security import sanitize_display_filename
 from refdeck.storage import (
     ReferenceFile,
+    StorageError,
     StorageFullError,
     StorageManager,
     StorageUnavailableError,
@@ -318,9 +322,37 @@ def _validate_png_stream(file_path: Path, config: RefdeckConfig) -> None:
             raise UploadValidationError("Truncated or malformed PNG pixel data.")
 
 
+@contextmanager
+def _mapped_file(file_path: Path) -> Iterator[bytes | mmap.mmap]:
+    """Expose file bytes via a read-only memory map (bytes fallback).
+
+    Validators index/slice/find on the result exactly like `bytes`, but large
+    uploads are paged in by the OS instead of copied into Python memory, which
+    matters with several concurrent uploads on low-memory Termux devices.
+    """
+    with open(file_path, "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        if size == 0:
+            yield b""
+            return
+        try:
+            mapped = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+        except (OSError, ValueError):
+            yield fh.read()
+            return
+        try:
+            yield mapped
+        finally:
+            mapped.close()
+
+
 def _validate_jpeg_file(file_path: Path, config: RefdeckConfig) -> None:
     """Validate JPEG marker segments, SOF dimensions, SOS scan, and EOI marker."""
-    data = file_path.read_bytes()
+    with _mapped_file(file_path) as data:
+        _validate_jpeg_data(data, config)
+
+
+def _validate_jpeg_data(data, config: RefdeckConfig) -> None:
     n = len(data)
     if n < 3 or data[:3] != b"\xff\xd8\xff":
         raise UnsupportedMediaError("Invalid JPEG signature.")
@@ -412,7 +444,11 @@ def _validate_jpeg_file(file_path: Path, config: RefdeckConfig) -> None:
 
 def _validate_gif_file(file_path: Path, config: RefdeckConfig) -> None:
     """Validate GIF87a/89a header, screen dimensions, blocks, and trailer."""
-    data = file_path.read_bytes()
+    with _mapped_file(file_path) as data:
+        _validate_gif_data(data, config)
+
+
+def _validate_gif_data(data, config: RefdeckConfig) -> None:
     n = len(data)
     if n < 6 or data[:6] not in (b"GIF87a", b"GIF89a"):
         raise UnsupportedMediaError("Invalid GIF signature.")
@@ -490,7 +526,11 @@ def _validate_gif_file(file_path: Path, config: RefdeckConfig) -> None:
 
 def _validate_bmp_file(file_path: Path, config: RefdeckConfig) -> None:
     """Validate BMP header, DIB parameters, dimensions, and pixel byte bounds."""
-    data = file_path.read_bytes()
+    with _mapped_file(file_path) as data:
+        _validate_bmp_data(data, config)
+
+
+def _validate_bmp_data(data, config: RefdeckConfig) -> None:
     n = len(data)
     if n < 2 or data[:2] != b"BM":
         raise UnsupportedMediaError("Invalid BMP signature.")
@@ -525,7 +565,11 @@ def _validate_bmp_file(file_path: Path, config: RefdeckConfig) -> None:
 
 def _validate_webp_file(file_path: Path, config: RefdeckConfig) -> None:
     """Validate WEBP RIFF container bounds, subchunks, and frame dimensions."""
-    data = file_path.read_bytes()
+    with _mapped_file(file_path) as data:
+        _validate_webp_data(data, config)
+
+
+def _validate_webp_data(data, config: RefdeckConfig) -> None:
     n = len(data)
     if n < 12 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
         raise UnsupportedMediaError("Invalid WEBP signature.")
@@ -550,7 +594,8 @@ def _validate_webp_file(file_path: Path, config: RefdeckConfig) -> None:
         pos += 8
         if pos + chunk_size > riff_end:
             raise UploadValidationError("Truncated WEBP subchunk payload.")
-        chunk = data[pos : pos + chunk_size]
+        # Only the first 12 header bytes are inspected; avoid copying whole frames.
+        chunk = data[pos : pos + min(chunk_size, 64)]
 
         if fourcc == b"VP8 ":
             if chunk_size < 10 or chunk[3:6] != b"\x9d\x01\x2a":
@@ -795,6 +840,7 @@ def validate_image_file(
     client_filename: str | None = None,
 ) -> str:
     """Validate file signature, content structure, dimensions, and security invariants."""
+    config = config.pinned()
     try:
         with open(file_path, "rb") as fh:
             header = fh.read(512)
@@ -844,6 +890,26 @@ def _safe_zip_leaf_name(raw_entry_name: str) -> str:
     return parts[-1]
 
 
+def _storage_error_status(exc: BaseException) -> int:
+    """Map a storage/IO failure to the HTTP status used in per-file upload errors."""
+    if isinstance(exc, StorageFullError):
+        return 507
+    if isinstance(exc, StorageUnavailableError):
+        return 503
+    return 500
+
+
+def _storage_error_message(exc: BaseException) -> str:
+    """Return a concise, non-leaky message for a storage/IO failure."""
+    if isinstance(exc, StorageFullError):
+        return "Insufficient disk space to save file."
+    if isinstance(exc, StorageUnavailableError):
+        return "Storage directory is currently unavailable."
+    if isinstance(exc, StorageError):
+        return str(exc) or "Unable to save file."
+    return "Unable to read or save uploaded file."
+
+
 def _extract_and_validate_zip(
     zip_path: Path,
     storage: StorageManager,
@@ -855,6 +921,7 @@ def _extract_and_validate_zip(
     detect_duplicates: bool,
 ) -> tuple[list[ReferenceFile], list[UploadItemError], list[DuplicateReferenceInfo]]:
     """Safely validate and extract supported references from a ZIP collection."""
+    config = config.pinned()
     uploaded: list[ReferenceFile] = []
     errors: list[UploadItemError] = []
     duplicates: list[DuplicateReferenceInfo] = []
@@ -864,7 +931,7 @@ def _extract_and_validate_zip(
     except (zipfile.BadZipFile, OSError) as exc:
         raise UploadValidationError("Malformed or unreadable ZIP archive.") from exc
 
-    staged: list[tuple[Path, str, str, str | None]] = []
+    staged: list[tuple[Path, str, str, str | None, str]] = []
     try:
         with zf_ctx as zf:
             infos = zf.infolist()
@@ -940,7 +1007,7 @@ def _extract_and_validate_zip(
                         raise UnsupportedMediaError("Nested ZIP archives are not permitted.")
                     ext = FORMAT_TO_EXTENSION[fmt]
                     stem = resolve_target_stem(leaf, rename_enabled=rename_enabled)
-                    staged.append((temp_member, fmt, ext, stem))
+                    staged.append((temp_member, fmt, ext, stem, leaf))
                     temp_member = None  # ownership moved to staged
                 except UploadError as exc:
                     if temp_member is not None:
@@ -961,11 +1028,13 @@ def _extract_and_validate_zip(
                         storage.discard_temp_file(temp_member)
                     raise
 
-        for temp_member, fmt, ext, stem in staged:
+        for temp_member, fmt, ext, stem, leaf in staged:
             try:
                 if detect_duplicates:
                     digest = compute_file_sha256(temp_member)
-                    dup = storage.find_duplicate_by_sha256(digest)
+                    dup = storage.find_duplicate_by_sha256(
+                        digest, size_bytes=temp_member.stat().st_size
+                    )
                     if dup is not None:
                         storage.discard_temp_file(temp_member)
                         duplicates.append(
@@ -983,10 +1052,19 @@ def _extract_and_validate_zip(
                     fmt=fmt,
                 )
                 uploaded.append(ref)
+            except (StorageError, OSError) as exc:
+                # Keep members already committed; report this one individually.
+                errors.append(
+                    UploadItemError(
+                        f"{zip_label}/{leaf}",
+                        _storage_error_message(exc),
+                        _storage_error_status(exc),
+                    )
+                )
             finally:
                 storage.discard_temp_file(temp_member)
     except BaseException:
-        for temp_member, _fmt, _ext, _stem in staged:
+        for temp_member, _fmt, _ext, _stem, _leaf in staged:
             storage.discard_temp_file(temp_member)
         raise
 
@@ -1007,9 +1085,11 @@ class UploadProcessor:
         *,
         group: str = "",
         detect_duplicates: bool | None = None,
+        config: RefdeckConfig | None = None,
     ) -> UploadBatchResult:
         """Validate streamed temporary upload parts and commit valid files to storage."""
-        max_files = self.config.effective_max_files_per_request
+        cfg = (config or self.config).pinned()
+        max_files = cfg.effective_max_files_per_request
         if not parts:
             raise UploadValidationError("No files provided.")
         if len(parts) > max_files:
@@ -1020,16 +1100,16 @@ class UploadProcessor:
         clean_group = validate_group_name(group)
         settings = load_user_settings()
         rename_enabled = (
-            self.config.rename_enabled
-            if self.config.rename_enabled is not None
+            cfg.rename_enabled
+            if cfg.rename_enabled is not None
             else bool(settings.get("rename_enabled", get_rename_enabled()))
         )
         check_dupes = (
             detect_duplicates
             if detect_duplicates is not None
             else (
-                self.config.detect_duplicates
-                if self.config.detect_duplicates is not None
+                cfg.detect_duplicates
+                if cfg.detect_duplicates is not None
                 else bool(settings.get("detect_duplicates", False))
             )
         )
@@ -1038,6 +1118,38 @@ class UploadProcessor:
         errors: list[UploadItemError] = []
         duplicates: list[DuplicateReferenceInfo] = []
 
+        try:
+            self._process_parts_locked(
+                parts,
+                cfg=cfg,
+                clean_group=clean_group,
+                rename_enabled=rename_enabled,
+                check_dupes=check_dupes,
+                uploaded=uploaded,
+                errors=errors,
+                duplicates=duplicates,
+            )
+        finally:
+            # Guarantee no temp file outlives the request, even for parts that
+            # were never reached because of an unexpected error.
+            for part in parts:
+                if part.temp_path is not None:
+                    self.storage.discard_temp_file(part.temp_path)
+
+        return UploadBatchResult(uploaded=uploaded, errors=errors, duplicates=duplicates)
+
+    def _process_parts_locked(
+        self,
+        parts: list[ParsedUploadPart],
+        *,
+        cfg: RefdeckConfig,
+        clean_group: str,
+        rename_enabled: bool,
+        check_dupes: bool,
+        uploaded: list[ReferenceFile],
+        errors: list[UploadItemError],
+        duplicates: list[DuplicateReferenceInfo],
+    ) -> None:
         with self._semaphore:
             for part in parts:
                 label = sanitize_display_filename(part.filename)
@@ -1051,13 +1163,13 @@ class UploadProcessor:
                         raise UploadValidationError("Uploaded file is empty.")
 
                     fmt = validate_image_file(
-                        temp_path, self.config, client_filename=part.filename
+                        temp_path, cfg, client_filename=part.filename
                     )
                     if fmt == "ZIP":
                         zip_up, zip_err, zip_dups = _extract_and_validate_zip(
                             temp_path,
                             self.storage,
-                            self.config,
+                            cfg,
                             zip_label=label,
                             group=clean_group,
                             rename_enabled=rename_enabled,
@@ -1070,7 +1182,9 @@ class UploadProcessor:
 
                     if check_dupes:
                         digest = compute_file_sha256(temp_path)
-                        dup = self.storage.find_duplicate_by_sha256(digest)
+                        dup = self.storage.find_duplicate_by_sha256(
+                            digest, size_bytes=temp_path.stat().st_size
+                        )
                         if dup is not None:
                             duplicates.append(
                                 DuplicateReferenceInfo(original_name=label, existing=dup)
@@ -1115,8 +1229,22 @@ class UploadProcessor:
                             status_code=503,
                         )
                     )
+                except (StorageError, OSError) as exc:
+                    errors.append(
+                        UploadItemError(
+                            original_name=label,
+                            error=_storage_error_message(exc),
+                            status_code=_storage_error_status(exc),
+                        )
+                    )
+                except (ValueError, struct.error, zipfile.LargeZipFile):
+                    errors.append(
+                        UploadItemError(
+                            original_name=label,
+                            error="Malformed or corrupted file.",
+                            status_code=400,
+                        )
+                    )
                 finally:
                     if temp_path is not None:
                         self.storage.discard_temp_file(temp_path)
-
-        return UploadBatchResult(uploaded=uploaded, errors=errors, duplicates=duplicates)

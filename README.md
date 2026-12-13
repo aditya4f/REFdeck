@@ -83,7 +83,7 @@ Requires **Python 3.10+** (`pyproject.toml` targets Python `3.10` through `3.14`
 | Platform | Verification Status | Notes |
 | --- | --- | --- |
 | **Android / Termux (`aarch64`)** | **Tested directly** | Python `3.14.10` `.venv`, wheel build/install, `rdinit`, CLI commands, `refdeck doctor`, `/sdcard` & `$HOME` storage, and real device screenshots/camera uploads verified. Live Chromium/Brave touch UI was checked via HTTP client + `node` DOM/VM tests rather than manual screen taps here. |
-| **Linux (`aarch64`)** | **Tested directly** | Full automated `pytest` suite (`125` tests) run on Python `3.14.4` (both with Pillow and mocked without Pillow / without `os.link`). |
+| **Linux (`aarch64`)** | **Tested directly** | Full automated `pytest` suite (`148` tests) run on Python `3.14.4` (both with Pillow and mocked without Pillow / without `os.link`). |
 | **macOS** | **Expected to work (untested on hardware)** | Standard library HTTP/path handling and `pbcopy` integration are implemented cleanly; `pbcopy` fallback is unit-tested via mocks only. |
 | **Windows** | **Expected to work (untested on hardware)** | Windows path validation, `SO_EXCLUSIVEADDRUSE`, OpenProcess PID checks, `clip.exe`/PowerShell clipboard, `.cmd` shims, and `%APPDATA%` config paths are implemented and covered via mocked unit tests; native Windows PowerShell/CMD execution was not run interactively here. |
 
@@ -280,6 +280,8 @@ ssh -L 8765:127.0.0.1:8765 user@remote-host
 
 Open the printed `http://127.0.0.1:8765/?token=...` URL in your local browser.
 
+Use the **same port number** on both ends and open it as `127.0.0.1` (not `localhost`): REFdeck validates the `Host`/`Origin` headers against `127.0.0.1:<server port>` and rejects anything else with `403`.
+
 ### Web Interface
 
 1. **Authentication**: Opening `http://127.0.0.1:PORT/?token=...` authenticates immediately and replaces the query string with `/#token=...` plus a per-port `sessionStorage` fallback so background reloads on mobile Android do not lose the active session. If accessed without a token, a **Session Token Required** card lets you paste the token manually.
@@ -294,7 +296,7 @@ Open the printed `http://127.0.0.1:8765/?token=...` URL in your local browser.
    - Copy paths per item (**Abs**, **Rel**, **MD**) or copy every listed absolute path with **Copy All Paths**.
    - Click **Rename** to change the filename stem while keeping the validated extension, **Move** to switch logical groups without renaming existing files, or **Delete** to remove an individual file.
 5. **Settings & Theme**:
-   - Switch to the **Settings** tab to configure **Appearance** (`System` | `Light` | `Dark`), toggle **Smart Rename**, **Duplicate Check (SHA-256)**, **Auto Clipboard**, **Auto .gitignore**, **Auto-Open Browser**, adjust **Storage Folder**, **Max File Size (MB)**, and **Max Files / Upload**, reset defaults, manually **Sync .gitignore**, **Clear All References** (2-step click confirmation), or copy configured CLI commands.
+   - Switch to the **Settings** tab to configure **Appearance** (`System` | `Light` | `Dark`), toggle **Smart Rename**, **Duplicate Check (SHA-256)**, **Auto Clipboard**, **Auto .gitignore**, **Auto-Open Browser**, adjust **Storage Folder**, **Max File Size (MB)**, and **Max Files / Upload**, reset defaults, manually **Sync .gitignore**, **Clear All References** (2-step click confirmation; removes root and grouped references and reports any file it could not delete), or copy configured CLI commands. Changing **Storage Folder** is saved immediately for CLI tools, but the running server keeps saving into its current folder until restarted (the UI shows a warning).
    - Header theme button cycles modes (`System` -> opposite of resolved -> alternate -> `System`), persists in `localStorage`, follows `prefers-color-scheme` changes automatically in `System` mode, and renders full-page dark mode before first paint with no theme flash.
 
 ### Reference Naming, Groups & Management
@@ -313,7 +315,7 @@ Open the printed `http://127.0.0.1:8765/?token=...` URL in your local browser.
   3. `clip` (UTF-16LE BOM) then PowerShell `Set-Clipboard` (Windows)
   4. `wl-copy` when `WAYLAND_DISPLAY` is set, then `xclip -selection clipboard` or `xsel --clipboard --input` when `DISPLAY` is set (Linux/BSD)
 - Clipboard failure never aborts uploads or CLI commands; paths always print to stdout as a fallback.
-- **Browser launch**: Calls `termux-open-url` first when installed, then Python's `webbrowser.open(url, new=2)`. Disabled under SSH, when `--no-browser` is passed, or when `open_browser_default` is `OFF`.
+- **Browser launch**: Calls `termux-open-url` first when installed, then `termux-open` on Termux/Android, then Python's `webbrowser.open(url, new=2)`. Disabled under SSH, when `--no-browser` is passed, or when `open_browser_default` is `OFF`.
 
 ---
 
@@ -403,7 +405,7 @@ Exits `1` with a hint to run `refdeck` if no live session is active for that pro
 
 ### `refdeck doctor`
 
-Run non-destructive diagnostics on Python, image validator backend, `commands.toml`, project/storage permissions, `.refdeck_tmp_*` leftovers, `.gitignore`, clipboard backend, browser launcher, loopback networking, and active/stale sessions.
+Run non-destructive diagnostics (no probe writes, no temp-file sweeps, works on read-only folders) on Python, image validator backend, `commands.toml`, project/storage permissions, `.refdeck_tmp_*` leftovers, `.gitignore`, clipboard backend, browser launcher, loopback networking, and active/stale sessions.
 
 **Syntax:**
 
@@ -528,7 +530,7 @@ rdclean [-h] [-a] [--older-than OLDER_THAN] [--temps] [-g GROUP] [-y]
 | `filenames` | — | Specific file(s) (`ref1.png`, `ui/flow.png`) to delete. |
 | `-a`, `--all` | `False` | Delete all managed references (or within `--group`). |
 | `--older-than OLDER_THAN` | — | Delete references older than duration (suffixes: `s`, `m`, `h`, `d`, `w`, e.g., `30m`, `24h`, `7d`, `2w`). |
-| `--temps` | `False` | Remove abandoned `.refdeck_tmp_*` temp files in storage. Can stand alone or combine with `--all`/`--older-than`/named cleanup. |
+| `--temps` | `False` | Remove abandoned `.refdeck_tmp_*` temp files in storage. Can stand alone or combine with `--all`/`--older-than`/named cleanup. If a REFdeck server is running for the project, temp files modified in the last 10 minutes are kept so in-flight uploads are not deleted. |
 | `-g`, `--group GROUP` | All groups | Scope `--all` or `--older-than` to one group (`default` for root). |
 | `-y`, `--yes` | `False` | Skip interactive `[y/N]` confirmation for `--all` or `--older-than` bulk deletions (required in non-interactive shells). |
 | `-d`, `--directory DIRECTORY` | Current directory | Project directory. |
@@ -592,7 +594,7 @@ rdconfig [-h] [--install] [--bin-dir BIN_DIR] [--shell SHELL] [--json]
 | `set <key> <value>` | Validate and save one setting key atomically (`ON`/`OFF`/`true`/`false`/`1`/`0` for booleans). |
 | `reset` | Reset all settings in `settings.json` to defaults. |
 | `commands` | Inspect active command names and aliases from `commands.toml`. |
-| `--install` | With `commands`: validate `commands.toml` and write executable wrappers (`sh` on POSIX/Termux, `.cmd` on Windows) plus `.refdeck-commands.json` manifest into target bin directory. |
+| `--install` | With `commands`: validate `commands.toml` and write executable wrappers (`sh` on POSIX/Termux, `.cmd` on Windows) plus `.refdeck-commands.json` manifest into target bin directory. Existing files are only replaced if REFdeck created them (manifest) or they are REFdeck launchers; any other file with the same name aborts the install before anything is written. |
 | `--bin-dir BIN_DIR` | Override destination bin directory for `commands --install`. |
 | `--shell {bash,zsh,termux,powershell,cmd}` | Print ready-to-paste interactive shell aliases/functions/`doskey` macros. |
 | `--json` | Output JSON (`show`, `set`, `reset`, `commands`). |
@@ -636,7 +638,7 @@ Usage: rdinit [RDINIT_OPTIONS] [REFDECK_OPTIONS]
 | --- | --- |
 | `--install-only`, `--setup` | Install `.venv`/direct mode and PATH command links without starting the server. |
 | `--reinstall` | Reinstall REFdeck into `.venv`. |
-| `--update` | Upgrade REFdeck and `flit_core` build tooling via `pip --upgrade`. |
+| `--update` | Reinstall REFdeck from the local checkout with `pip install --upgrade -e <repo>` (pull the repo first to get new code; REFdeck has no runtime dependencies to upgrade). |
 | `--direct` | Skip `.venv` creation and invoke system Python directly with `PYTHONPATH`. |
 | `--run` | Launch `refdeck` even when called directly inside the cloned `REFdeck` repo directory. |
 | `--help`, `-h`, `--rdinit-help` | Show `rdinit` usage and exit. |
@@ -662,7 +664,7 @@ User settings live in JSON at:
 | `auto_clipboard` | Boolean | `true` (`ON`) | Copy uploaded/renamed/moved paths to clipboard automatically during server runs. |
 | `auto_gitignore` | Boolean | `true` (`ON`) | Automatically ensure `<storage_dir>/` is listed in project `.gitignore` on startup. |
 | `open_browser_default` | Boolean | `true` (`ON`) | Attempt to open the upload URL automatically on `refdeck` start. |
-| `storage_dir` | String matching `^[A-Za-z0-9._-]{1,48}$` (disallows `.`, `..`, `.git`) | `"refds"` | Default directory name inside each project. |
+| `storage_dir` | String matching `^[A-Za-z0-9._-]{1,48}$` (disallows `.`, `..`, `.git`) | `"refds"` | Default directory name inside each project. A running server keeps its folder until restarted. |
 | `max_file_size_mb` | Integer (`1`–`100`) | `15` | Per-file upload limit in megabytes. |
 | `max_files_per_request` | Integer (`1`–`50`) | `20` | Maximum files accepted in a single upload HTTP request. |
 
@@ -730,7 +732,7 @@ my-project/
 ```
 
 - **Group constraints**: Optional single-level names (`^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$`, excluding reserved device names and `refdeck_tmp*`; `"default"` maps to root).
-- **Atomic staging & temp cleanup**: Multipart streams write directly to `.refdeck_tmp_*` (`0o600` on POSIX) before validation and atomic commit (`os.link` or `O_CREAT|O_EXCL` copy fallback). Any incomplete temp file is discarded on error/shutdown, and orphaned temps older than `3600` seconds (`1 hour`) are swept automatically when `StorageManager` initializes (or immediately via `refdeck clean --temps`).
+- **Atomic staging & temp cleanup**: Multipart streams write directly to `.refdeck_tmp_*` (`0o600` on POSIX) before validation and atomic commit (`os.link` or `O_CREAT|O_EXCL` copy fallback). Any incomplete temp file is discarded on error/shutdown, and orphaned temps older than `3600` seconds (`1 hour`) are swept automatically when the server or `rdclean` initializes storage (or immediately via `refdeck clean --temps`, which keeps recent temps while a server is running). Inspection commands (`status`, `doctor`, `list`, `clip`) never sweep or write. Committed references get mode `0o644` minus your umask whether they were hard-linked or copied.
 - **`.gitignore` safety**: Creates `.gitignore` atomically (`O_CREAT|O_EXCL`) if missing, appends `<storage_dir>/` using the file's existing `\n` or `\r\n` newline style without touching unrelated lines, skips duplicates (`refds`, `refds/`, `/refds`, `/refds/`), and never follows symlinked or overwrites read-only `.gitignore` files (printing a warning instead).
 - **Sessions**: Active sessions write metadata (`pid`, `project_dir`, `storage_dir`, `host`, `port`, `url`, `started_at`, `version`) to `<user_config_dir>/sessions/<sha256_prefix>.json` (`0o700` dir, `0o600` file). Stale sessions whose PID is dead or port is unreachable are cleaned automatically by `refdeck`, `refdeck status`, and `refdeck open`.
 
@@ -772,7 +774,7 @@ Formats are detected strictly from magic headers and file structure—never from
   - Top-level `GET /` allows `Sec-Fetch-Site: none`, `same-origin`, and top-level `navigate`/`document` launches (compatible with mobile Android browsers) while blocking cross-site subresource/iframe embeds (`Sec-Fetch-Dest: iframe`). Note that `GET /` and `/static/*` serve only the unprivileged UI shell and never expose `project_dir`, reference filenames, or settings until `/api/*` is authenticated.
   - All `/api/*` requests require valid session authentication **and** enforce exact matching localhost `Origin`, `Referer` origin (when sent), `Sec-Fetch-Site: same-origin` (when sent), and reject `Sec-Fetch-Mode: navigate` on non-GET/HEAD requests across all HTTP methods.
 - **Browser security headers**: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `Cross-Origin-Resource-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, strict `Content-Security-Policy` (`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`), and `Content-Security-Policy: sandbox` on `/api/references/content`.
-- **Filesystem containment**: Rejects `..`, `/`, `\`, NUL bytes, reserved Windows device names, symlinked project storage/group dirs, and symlinked targets (`O_DIRECTORY | O_NOFOLLOW` descriptor checks + `os.lstat` validation + non-overwriting atomic link/rename). Never performs recursive deletes.
+- **Filesystem containment**: Rejects `..`, `/`, `\`, NUL bytes, reserved Windows device names, symlinked project storage/group dirs, and symlinked targets (`O_DIRECTORY | O_NOFOLLOW` descriptor checks + `os.lstat` validation + non-overwriting atomic link, with a conflict-checked `rename` fallback on filesystems without hard links such as Android shared storage; that fallback cannot guard against another program creating the same name at the same instant). Never performs recursive deletes.
 - **Privacy**: 100% local execution, zero external requests, zero analytics, zero cloud storage.
 
 ### Honest Limitations

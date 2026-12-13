@@ -75,6 +75,13 @@ _KNOWN_FILE_EXTENSIONS = frozenset(
 )
 
 _EXT_TO_FORMAT: dict[str, str] = {ext: fmt for fmt, ext in FORMAT_TO_EXTENSION.items()}
+
+# Capture the process umask once at import (os.umask is not thread-safe to query
+# later). Committed references get the same mode whether they are hard-linked
+# from a 0600 temp file or copied with O_CREAT 0o644.
+_PROCESS_UMASK = os.umask(0)
+os.umask(_PROCESS_UMASK)
+_REFERENCE_FILE_MODE = 0o644 & ~_PROCESS_UMASK
 _ALLOWED_RENAME_STEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,99}$")
 
 _LINK_FALLBACK_ERRNOS = frozenset(
@@ -450,22 +457,40 @@ class StorageManager:
         self,
         project_dir: Path,
         storage_dir_name: str = STORAGE_DIR_NAME,
+        *,
+        read_only: bool = False,
     ) -> None:
+        """Open (and by default create/verify) project storage.
+
+        `read_only=True` is for inspection commands (list/status/doctor/clip): it
+        never creates directories, writes a probe file, or sweeps temp files, and
+        it works on read-only filesystems. The storage directory must exist.
+        """
         try:
             validated_dir = validate_storage_dir_name(storage_dir_name)
         except ValueError as exc:
             raise StorageSecurityError(str(exc)) from exc
 
+        self.read_only = read_only
         self.storage_dir_name = validated_dir
-        self.project_dir = self._validate_project_dir(project_dir)
+        self.project_dir = self._validate_project_dir(project_dir, require_writable=not read_only)
         self.storage_dir = self.project_dir / validated_dir
         self._lock = threading.Lock()
         self._active_temp_files: set[Path] = set()
+        if read_only:
+            self._ensure_safe_dir(
+                self.storage_dir,
+                self.project_dir,
+                self.storage_dir_name,
+                create=False,
+                require_writable=False,
+            )
+            return
         self._init_storage_dir()
         self.cleanup_abandoned_temp_files(DEFAULT_TEMP_ABANDONED_AGE_SECONDS)
 
     @staticmethod
-    def _validate_project_dir(project_dir: Path) -> Path:
+    def _validate_project_dir(project_dir: Path, *, require_writable: bool = True) -> Path:
         try:
             resolved = project_dir.resolve(strict=True)
         except FileNotFoundError as exc:
@@ -483,7 +508,7 @@ class StorageManager:
 
         if not os.access(resolved, os.R_OK | os.X_OK):
             raise StorageUnavailableError("Project directory is not accessible.")
-        if not _is_writable_path(resolved, st.st_mode):
+        if require_writable and not _is_writable_path(resolved, st.st_mode):
             raise StorageUnavailableError("Project directory is not writable.")
         return resolved
 
@@ -492,11 +517,20 @@ class StorageManager:
         self._verify_write_probe()
 
     @staticmethod
-    def _ensure_safe_dir(target: Path, expected_parent: Path, expected_name: str) -> None:
+    def _ensure_safe_dir(
+        target: Path,
+        expected_parent: Path,
+        expected_name: str,
+        *,
+        create: bool = True,
+        require_writable: bool = True,
+    ) -> None:
         """Create directory if missing and verify non-symlink containment and permissions."""
         try:
             st = os.lstat(target)
         except FileNotFoundError:
+            if not create:
+                raise StorageUnavailableError("Storage directory does not exist.") from None
             try:
                 target.mkdir(mode=0o755, exist_ok=False)
             except FileExistsError:
@@ -518,7 +552,9 @@ class StorageManager:
         resolved = target.resolve(strict=True)
         if resolved.parent != expected_parent or resolved.name != expected_name:
             raise StorageSecurityError("Storage directory escaped project root.")
-        if not os.access(target, os.R_OK | os.X_OK) or not _is_writable_path(target, st.st_mode):
+        if not os.access(target, os.R_OK | os.X_OK):
+            raise StorageUnavailableError("Storage directory is not accessible.")
+        if require_writable and not _is_writable_path(target, st.st_mode):
             raise StorageUnavailableError("Storage directory is not writable.")
 
     def _verify_write_probe(self) -> None:
@@ -744,6 +780,7 @@ class StorageManager:
                     )
                 else:
                     os.link(src_path, dst_path)
+                self._apply_reference_mode(dst_path, dst_name, dst_dir_fd)
                 return True
             except FileExistsError:
                 return False
@@ -762,6 +799,17 @@ class StorageManager:
             src_dir_fd=src_dir_fd,
             dst_dir_fd=dst_dir_fd,
         )
+
+    @staticmethod
+    def _apply_reference_mode(dst_path: Path, dst_name: str, dst_dir_fd: int | None) -> None:
+        """Best-effort chmod so linked files match copied ones (0o644 minus umask)."""
+        try:
+            if dst_dir_fd is not None and os.chmod in os.supports_dir_fd:
+                os.chmod(dst_name, _REFERENCE_FILE_MODE, dir_fd=dst_dir_fd)
+            else:
+                os.chmod(dst_path, _REFERENCE_FILE_MODE)
+        except (OSError, NotImplementedError):
+            pass  # e.g. Android shared storage ignores POSIX modes.
 
     @staticmethod
     def _copy_excl(
@@ -1032,9 +1080,17 @@ class StorageManager:
             )
         return refs
 
-    def find_duplicate_by_sha256(self, digest_hex: str) -> ReferenceFile | None:
-        """Return an existing stored reference with identical SHA-256 digest, if any."""
+    def find_duplicate_by_sha256(
+        self, digest_hex: str, size_bytes: int | None = None
+    ) -> ReferenceFile | None:
+        """Return an existing stored reference with identical SHA-256 digest, if any.
+
+        When `size_bytes` is given, only same-size files are hashed, so a check
+        no longer re-hashes the whole storage directory on every upload.
+        """
         for ref in self.list_references():
+            if size_bytes is not None and ref.size_bytes != size_bytes:
+                continue
             try:
                 if compute_file_sha256(ref.path) == digest_hex:
                     return ref

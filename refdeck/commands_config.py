@@ -482,6 +482,35 @@ def _dispatch_args_for_action(action: str) -> tuple[str, list[str]]:
     raise CommandConfigError(f"Unsupported command action: {action}")
 
 
+_SHIM_OWNERSHIP_MARKER = b"refdeck"
+
+
+def _is_replaceable_shim(path: Path, previous_files: list[str]) -> bool:
+    """Return True if `path` may be (over)written by the shim installer.
+
+    Never clobber unrelated programs (e.g. a misconfigured alias named `git` in
+    `$PREFIX/bin`). Existing files are replaced only when REFdeck wrote them
+    (manifest) or they are recognisably REFdeck launchers (wrapper scripts,
+    pip console scripts, or links to them).
+    """
+    if not path.exists() and not path.is_symlink():
+        return True
+    if path.name in previous_files:
+        return True
+    if path.is_symlink():
+        try:
+            if _SHIM_OWNERSHIP_MARKER.decode() in os.readlink(path).lower():
+                return True
+        except OSError:
+            pass
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        return False
+    return _SHIM_OWNERSHIP_MARKER in head.lower()
+
+
 def install_command_shims(
     target_dir: Path | None = None,
     config: CommandConfig | None = None,
@@ -507,6 +536,20 @@ def install_command_shims(
 
     written: list[Path] = []
     written_names: list[str] = []
+
+    # Refuse up front (before writing anything) if a target belongs to another program.
+    conflicts: list[str] = []
+    for names in cfg.all_names_by_action().values():
+        for cmd_name in names:
+            target = bin_dir / (f"{cmd_name}.cmd" if os.name == "nt" else cmd_name)
+            if not _is_replaceable_shim(target, previous_files):
+                conflicts.append(str(target))
+    if conflicts:
+        raise CommandConfigError(
+            "Refusing to overwrite existing non-REFdeck file(s): "
+            + ", ".join(conflicts)
+            + ". Rename the command/alias in commands.toml or choose another --bin-dir."
+        )
 
     for action, names in cfg.all_names_by_action().items():
         module_name, extra_args = _dispatch_args_for_action(action)

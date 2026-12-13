@@ -412,12 +412,16 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                     except ValueError as exc:
                         self._send_json(400, {"detail": str(exc)})
                         return
+                    # The running server keeps its storage folder until restarted.
+                    restart_required = new_settings.get("storage_dir") != storage.storage_dir_name
                     self._send_json(
                         200,
                         {
                             "settings": new_settings,
                             "max_file_size_bytes": config.effective_max_file_size_bytes,
                             "max_files_per_request": config.effective_max_files_per_request,
+                            "active_storage_dir": storage.storage_dir_name,
+                            "restart_required": restart_required,
                         },
                     )
                     return
@@ -451,20 +455,37 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                     return
                 try:
                     refs = storage.list_references()
-                    deleted_refs: list[ReferenceFile] = []
-                    for ref in refs:
-                        deleted_refs.append(storage.delete_reference(ref.name))
                 except StorageUnavailableError:
                     self._send_json(503, {"detail": "Storage directory unavailable."})
                     return
                 except StorageError:
                     self._send_json(500, {"detail": "Unable to clean references."})
                     return
+                deleted_refs: list[ReferenceFile] = []
+                failed: list[dict[str, str]] = []
+                for ref in refs:
+                    try:
+                        # Use the group-scoped key so grouped files resolve correctly.
+                        deleted_refs.append(storage.delete_reference(ref.ref_key))
+                    except ReferenceNotFoundError:
+                        continue  # Already removed concurrently; nothing left to clean.
+                    except StorageError as exc:
+                        failed.append({"ref_key": ref.ref_key, "error": str(exc)})
                 if deleted_refs and self.server.on_delete is not None:
                     try:
                         self.server.on_delete(deleted_refs)
                     except Exception:
                         pass
+                if failed:
+                    self._send_json(
+                        500,
+                        {
+                            "detail": f"Unable to delete {len(failed)} reference(s).",
+                            "deleted_count": len(deleted_refs),
+                            "failed": failed,
+                        },
+                    )
+                    return
                 self._send_json(200, {"deleted_count": len(deleted_refs)})
                 return
 
@@ -686,7 +707,8 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 pass
 
     def _handle_upload(self) -> None:
-        config = self.server.config
+        # Snapshot live limits once so parsing and validation agree for this request.
+        config = self.server.config.pinned()
         storage = self.server.storage
 
         transfer_encoding = (self.headers.get("Transfer-Encoding") or "").lower()
@@ -767,7 +789,7 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
 
         try:
             result = self.server.uploader.process_parsed_parts(
-                parts, group=target_group, detect_duplicates=detect_dupes
+                parts, group=target_group, detect_duplicates=detect_dupes, config=config
             )
         except InvalidReferenceNameError as exc:
             self._notify_upload_errors([UploadItemError("request", str(exc), 400)])

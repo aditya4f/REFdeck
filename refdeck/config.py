@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import threading
 from typing import Any
 
 
@@ -35,6 +36,9 @@ DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
 DEFAULT_MAX_SVG_SIZE_BYTES = 2 * 1024 * 1024
 DEFAULT_MAX_TEXT_PREVIEW_BYTES = 256 * 1024
 DEFAULT_TEMP_ABANDONED_AGE_SECONDS = 3600
+# While a server is running for the project, explicit temp cleanup only removes
+# temp files untouched for this long so in-flight uploads are never deleted.
+ACTIVE_SESSION_TEMP_MIN_AGE_SECONDS = 600
 UPLOAD_READ_CHUNK_SIZE = 64 * 1024  # 64 KB streaming chunks
 MULTIPART_OVERHEAD_BYTES = 2 * 1024 * 1024  # 2 MB margin for multipart headers
 
@@ -98,6 +102,10 @@ DEFAULT_USER_SETTINGS: dict[str, Any] = {
     "max_file_size_mb": DEFAULT_MAX_FILE_SIZE_MB,
     "max_files_per_request": DEFAULT_MAX_FILES_PER_REQUEST,
 }
+
+
+# Serializes read-merge-write of settings.json across server request threads.
+_SETTINGS_WRITE_LOCK = threading.Lock()
 
 
 class ConfigError(Exception):
@@ -192,6 +200,11 @@ def load_user_settings() -> dict[str, Any]:
 
 def save_user_settings(updates: dict[str, Any]) -> dict[str, Any]:
     """Validate, merge, and atomically persist REFdeck user settings."""
+    with _SETTINGS_WRITE_LOCK:
+        return _save_user_settings_locked(updates)
+
+
+def _save_user_settings_locked(updates: dict[str, Any]) -> dict[str, Any]:
     current = load_user_settings()
     merged = dict(current)
 
@@ -230,8 +243,15 @@ def save_user_settings(updates: dict[str, Any]) -> dict[str, Any]:
     settings_path = get_settings_path()
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = settings_path.parent / f".settings_tmp_{secrets.token_hex(6)}.json"
-    tmp_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp_path, settings_path)
+    try:
+        tmp_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, settings_path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return merged
 
 
@@ -289,6 +309,21 @@ class RefdeckConfig:
         if self.max_files_per_request is not None:
             return self.max_files_per_request
         return int(load_user_settings()["max_files_per_request"])
+
+    def pinned(self) -> "RefdeckConfig":
+        """Return a copy with live user-setting limits snapshotted once.
+
+        `effective_*` limits re-read settings.json on every access; pinning them
+        per request keeps the parser and validators consistent and avoids
+        repeated disk reads (e.g. once per PNG chunk).
+        """
+        if self.max_file_size_bytes is not None and self.max_files_per_request is not None:
+            return self
+        return replace(
+            self,
+            max_file_size_bytes=self.effective_max_file_size_bytes,
+            max_files_per_request=self.effective_max_files_per_request,
+        )
 
     @property
     def max_request_bytes(self) -> int:

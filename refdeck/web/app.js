@@ -927,6 +927,18 @@
   }
 
   function startQueueItem(item) {
+    // Reject oversized files before sending: the server stops reading large bodies
+    // early, so browsers often report a reset instead of the real 413 message.
+    const maxBytes = sessionMeta && sessionMeta.max_file_size_bytes;
+    if (typeof maxBytes === "number" && maxBytes > 0 && item.file.size > maxBytes) {
+      item.status = "error";
+      item.percent = 0;
+      item.detail =
+        "File exceeds maximum allowed size of " + Math.round(maxBytes / (1024 * 1024)) + " MB.";
+      showBanner(feedbackBox, (item.file.name || "Upload") + ": " + item.detail, "error");
+      renderQueue();
+      return;
+    }
     activeUploads += 1;
     item.status = "uploading";
     item.percent = 0;
@@ -1170,8 +1182,25 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(updates),
       });
+      if (sessionMeta && data && typeof data.max_file_size_bytes === "number") {
+        sessionMeta.max_file_size_bytes = data.max_file_size_bytes;
+      }
+      if (sessionMeta && data && typeof data.max_files_per_request === "number") {
+        sessionMeta.max_files_per_request = data.max_files_per_request;
+      }
       applySettingsToUI(data.settings);
-      showBanner(configFeedback, successMsg || "Settings updated.", "success");
+      if (data && data.restart_required) {
+        showBanner(
+          configFeedback,
+          (successMsg || "Settings updated.") +
+            " Storage folder change applies after restarting REFdeck; this session still saves into " +
+            (data.active_storage_dir || "the current folder") +
+            "/.",
+          "warning"
+        );
+      } else {
+        showBanner(configFeedback, successMsg || "Settings updated.", "success");
+      }
     } catch (err) {
       showBanner(configFeedback, err.message || "Failed to update settings.", "error");
     }
