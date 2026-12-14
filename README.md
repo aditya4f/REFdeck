@@ -123,6 +123,19 @@ pip uninstall refdeck
 
 `pip uninstall` removes the package and its commands only. Your uploaded references (`refds/` inside each project) and your user settings directory (`~/.config/refdeck` on POSIX/Termux, `%APPDATA%\refdeck` on Windows) are never touched by install, upgrade or uninstall; delete them manually if you no longer want them.
 
+#### Trying a pre-release from TestPyPI
+
+Pre-releases may be published to [TestPyPI](https://test.pypi.org/project/refdeck/) before PyPI. Install them into a throwaway virtual environment, never your main one:
+
+```bash
+python3 -m venv refdeck-testpypi
+. refdeck-testpypi/bin/activate        # Windows: refdeck-testpypi\Scripts\activate
+python -m pip install --index-url https://test.pypi.org/simple/ --no-deps refdeck
+refdeck --version
+```
+
+`--no-deps` is safe because REFdeck has no runtime dependencies, and it stops pip from pulling look-alike packages from TestPyPI, where anyone can upload anything. For the optional Pillow backend, install Pillow from the real PyPI first (`python -m pip install pillow`). Remove the test install with `deactivate` and by deleting the `refdeck-testpypi` folder.
+
 The sections below cover installing **from source** (Git checkout), including the `rdinit` bootstrapper for Termux.
 
 ### Prerequisites (source install)

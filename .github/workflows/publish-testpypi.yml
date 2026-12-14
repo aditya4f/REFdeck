@@ -1,0 +1,117 @@
+name: Publish to TestPyPI
+
+# Manual only: Actions tab -> "Publish to TestPyPI" -> Run workflow.
+# Uses PyPI Trusted Publishing (OIDC); no API token is stored anywhere.
+# One-time setup is described in RELEASING.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-testpypi
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build & check distributions
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tooling
+        run: python -m pip install --upgrade pip build twine
+
+      - name: Read package version
+        id: version
+        run: |
+          version=$(python -c "import re,pathlib;print(re.search(r'__version__ = \"([^\"]+)\"', pathlib.Path('refdeck/__init__.py').read_text()).group(1))")
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Package version: ${version}"
+
+      - name: Refuse a version that already exists on TestPyPI
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' "https://test.pypi.org/pypi/refdeck/${{ steps.version.outputs.version }}/json")
+          if [ "$code" = "200" ]; then
+            echo "refdeck ${{ steps.version.outputs.version }} is already on TestPyPI; versions cannot be re-uploaded. Bump __version__." >&2
+            exit 1
+          fi
+
+      - name: Build
+        run: python -m build
+
+      - name: twine check --strict
+        run: python -m twine check --strict dist/*
+
+      - name: Verify contents and entry points
+        shell: python
+        run: |
+          import pathlib, sys, tarfile, zipfile
+          dist = pathlib.Path("dist")
+          wheels = list(dist.glob("refdeck-*.whl")); sdists = list(dist.glob("refdeck-*.tar.gz"))
+          if len(wheels) != 1 or len(sdists) != 1:
+              sys.exit(f"expected exactly one wheel and one sdist, got {wheels} {sdists}")
+          zf = zipfile.ZipFile(wheels[0]); names = zf.namelist()
+          required = [f"refdeck/web/{n}" for n in ("index.html", "app.js", "style.css", "theme.js")]
+          missing = [n for n in required + ["refdeck/__main__.py"] if n not in names]
+          leaked = [n for n in names + tarfile.open(sdists[0]).getnames()
+                    if any(p in n for p in ("tests/", "refds/", ".venv", "__pycache__", ".pyc"))]
+          ep = zf.read(next(n for n in names if n.endswith("entry_points.txt"))).decode()
+          scripts = {"refdeck", "rdrename", "rdlist", "rdclean", "rdconfig", "rdclip"}
+          absent = [s for s in scripts if f"{s}=" not in ep]
+          if missing or leaked or absent:
+              sys.exit(f"missing={missing} leaked={leaked} entry_points_missing={absent}")
+          print("contents OK")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  smoke:
+    name: Smoke-test the exact artifacts
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Install wheel into a clean venv and run smoke test
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv venv
+          venv/bin/python -m pip install --no-index --find-links "$GITHUB_WORKSPACE/dist" refdeck
+          venv/bin/python -I "$GITHUB_WORKSPACE/src/.github/scripts/smoke_installed.py"
+
+  publish:
+    name: Upload to TestPyPI
+    needs: [build, smoke]
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/refdeck/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write  # required for Trusted Publishing; nothing else is granted
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
