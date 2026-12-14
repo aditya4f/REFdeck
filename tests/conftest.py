@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 import http.client
 import json
 import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import threading
 from typing import Any
 import zlib
@@ -53,6 +57,54 @@ _SAMPLE_WEBP_24X18 = (
     b">m4\x95G\xa4#\"!(\x08\x00\x80\r\x89e\x00\xccJ\x80~\x00\x00A\x94\x10\x00"
     b"\xfe\xe9\xec\xff\xff3D\xc71\xfc\x99\xff\xf9J\xbc\x167iA\xe5X\x00\x00"
 )
+
+
+# Minimal stand-in for a running REFdeck server in a *separate* process: it owns
+# a loopback listener and keeps accepting connections, exactly like the real
+# server's accept loop. Never-accepting listeners must not be used for liveness
+# probes: unaccepted probe connections fill the kernel accept queue, whose size
+# differs by OS (Linux fits backlog+1, macOS/XNU only backlog), so later probes
+# would be refused on some platforms.
+_FAKE_SERVER_SCRIPT = """
+import socket, sys
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.bind(("127.0.0.1", 0))
+srv.listen(16)
+sys.stdout.write(str(srv.getsockname()[1]) + "\\n")
+sys.stdout.flush()
+while True:
+    conn, _ = srv.accept()
+    conn.close()
+"""
+
+
+@contextmanager
+def running_server_process() -> Iterator[tuple[int, int]]:
+    """Run a live loopback server in a child process; yield (pid, port).
+
+    On exit the process is terminated and reaped, so both its PID and port are dead.
+    """
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-c", _FAKE_SERVER_SCRIPT],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        line = proc.stdout.readline().strip()
+        if not line.isdigit():
+            raise RuntimeError(f"fake server failed to start (output: {line!r})")
+        yield proc.pid, int(line)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10)
+        if proc.stdout is not None:
+            proc.stdout.close()
 
 
 @pytest.fixture(autouse=True)

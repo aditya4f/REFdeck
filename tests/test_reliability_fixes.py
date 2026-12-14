@@ -580,44 +580,42 @@ def test_settings_temp_file_removed_when_replace_fails(tmp_path: Path, monkeypat
 
 
 def test_forced_instance_restores_previous_session(tmp_path: Path) -> None:
-    import os
-    import socket
-
     from refdeck.cli import _restore_previous_session
     from refdeck.session import (
         SessionRecord,
         get_active_session,
+        is_process_alive,
         remove_session_record,
         write_session_record,
     )
+    from tests.conftest import running_server_process
 
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(1)
-    port = listener.getsockname()[1]
-    # Represent the "original" server: alive process (parent), listening port.
-    original = SessionRecord(
-        pid=os.getppid(),
-        project_dir=str(tmp_path.resolve()),
-        storage_dir=str(tmp_path / "refds"),
-        host="127.0.0.1",
-        port=port,
-        url=f"http://127.0.0.1:{port}/",
-        started_at=1.0,
-        version="test",
-    )
-    try:
-        write_session_record(original)
-        # Forced instance took over the record and then removed it on exit.
-        remove_session_record(tmp_path)
-        assert get_active_session(tmp_path, cleanup_stale=False) is None
-        _restore_previous_session(original)
-        restored = get_active_session(tmp_path, cleanup_stale=False)
-        assert restored is not None and restored.port == port
-    finally:
-        remove_session_record(tmp_path)
-        listener.close()
+    # The "original" server is a real separate process that owns its listening
+    # socket and accepts connections, so the recorded PID and port belong together.
+    with running_server_process() as (server_pid, port):
+        original = SessionRecord(
+            pid=server_pid,
+            project_dir=str(tmp_path.resolve()),
+            storage_dir=str(tmp_path / "refds"),
+            host="127.0.0.1",
+            port=port,
+            url=f"http://127.0.0.1:{port}/",
+            started_at=1.0,
+            version="test",
+        )
+        try:
+            write_session_record(original)
+            assert get_active_session(tmp_path, cleanup_stale=False) == original
+            # Forced instance took over the record and then removed it on exit.
+            remove_session_record(tmp_path)
+            assert get_active_session(tmp_path, cleanup_stale=False) is None
+            _restore_previous_session(original)
+            restored = get_active_session(tmp_path, cleanup_stale=False)
+            assert restored == original
+        finally:
+            remove_session_record(tmp_path)
 
-    # A dead original is never resurrected.
+    # The original has exited: its record is never resurrected.
+    assert not is_process_alive(server_pid)
     _restore_previous_session(original)
     assert get_active_session(tmp_path, cleanup_stale=False) is None
