@@ -10,10 +10,17 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request cancels the superseded run;
+# runs for main, tags and manual dispatches always complete.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     name: Build sdist & wheel
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -70,16 +77,21 @@ jobs:
     name: Install ${{ matrix.dist }} on ${{ matrix.os }} / py${{ matrix.python }}
     needs: build
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        python: ["3.10", "3.12", "3.14"]
-        dist: [wheel]
+        # Linux covers the full Python range plus the sdist path; Windows covers
+        # the oldest and newest supported Python. macOS is covered by the
+        # `tests` job (and by publish-pypi.yml's smoke test before each release):
+        # the wheel is a single pure-Python py3-none-any build.
         include:
-          - os: ubuntu-latest
-            python: "3.12"
-            dist: sdist
+          - {os: ubuntu-latest, python: "3.10", dist: wheel}
+          - {os: ubuntu-latest, python: "3.12", dist: wheel}
+          - {os: ubuntu-latest, python: "3.14", dist: wheel}
+          - {os: ubuntu-latest, python: "3.12", dist: sdist}
+          - {os: windows-latest, python: "3.10", dist: wheel}
+          - {os: windows-latest, python: "3.14", dist: wheel}
     steps:
       # Checkout only for the smoke script; tests run against the installed
       # package from a separate directory so the source tree is never imported.
@@ -138,13 +150,18 @@ jobs:
   tests:
     name: pytest on ${{ matrix.os }} / py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         # Windows is excluded: tests/test_rdinit.py drives the POSIX `rdinit`
         # sh script. Windows install behaviour is covered by install-test.
-        os: [ubuntu-latest, macos-latest]
-        python: ["3.10", "3.14"]
+        # Linux covers the oldest/newest Python; one macOS job covers the
+        # middle version without duplicating Linux combinations.
+        include:
+          - {os: ubuntu-latest, python: "3.10"}
+          - {os: ubuntu-latest, python: "3.14"}
+          - {os: macos-latest, python: "3.12"}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
