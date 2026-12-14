@@ -1,0 +1,167 @@
+name: Build & validate distributions
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build sdist & wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tooling
+        run: python -m pip install --upgrade pip build twine
+
+      - name: Check version consistency with tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          pkg_version=$(python -c "import re,pathlib;print(re.search(r'__version__ = \"([^\"]+)\"', pathlib.Path('refdeck/__init__.py').read_text()).group(1))")
+          if [ "v${pkg_version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match refdeck.__version__ ${pkg_version}" >&2
+            exit 1
+          fi
+
+      - name: Build
+        run: python -m build
+
+      - name: Validate metadata (twine check)
+        run: python -m twine check --strict dist/*
+
+      - name: Inspect distribution contents
+        shell: python
+        run: |
+          import pathlib, sys, tarfile, zipfile
+          dist = pathlib.Path("dist")
+          wheel = next(dist.glob("refdeck-*.whl"))
+          sdist = next(dist.glob("refdeck-*.tar.gz"))
+          wheel_names = zipfile.ZipFile(wheel).namelist()
+          sdist_names = tarfile.open(sdist).getnames()
+          print("\n".join(["== wheel", *wheel_names, "== sdist", *sdist_names]))
+          required = [f"refdeck/web/{n}" for n in ("index.html", "app.js", "style.css", "theme.js")]
+          required += ["refdeck/__main__.py", "refdeck/cli.py"]
+          missing = [n for n in required if n not in wheel_names]
+          missing += [n for n in required if not any(s.endswith("/" + n) for s in sdist_names)]
+          leaked = [n for n in wheel_names + sdist_names
+                    if any(part in n for part in ("tests/", "refds/", ".venv", "__pycache__", ".pyc"))]
+          if missing or leaked:
+              sys.exit(f"missing={missing} leaked={leaked}")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  install-test:
+    name: Install ${{ matrix.dist }} on ${{ matrix.os }} / py${{ matrix.python }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.10", "3.12", "3.14"]
+        dist: [wheel]
+        include:
+          - os: ubuntu-latest
+            python: "3.12"
+            dist: sdist
+    steps:
+      # Checkout only for the smoke script; tests run against the installed
+      # package from a separate directory so the source tree is never imported.
+      - uses: actions/checkout@v4
+        with:
+          path: src
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          allow-prereleases: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Create clean virtual environment
+        shell: bash
+        run: |
+          python -m venv venv
+          if [ -x venv/Scripts/python.exe ]; then echo "VPY=$PWD/venv/Scripts/python.exe" >> "$GITHUB_ENV"; else echo "VPY=$PWD/venv/bin/python" >> "$GITHUB_ENV"; fi
+
+      - name: Install ${{ matrix.dist }}
+        shell: bash
+        run: |
+          if [ "${{ matrix.dist }}" = "wheel" ]; then pkg=$(ls dist/refdeck-*.whl); else pkg=$(ls dist/refdeck-*.tar.gz); fi
+          "$VPY" -m pip install --upgrade pip
+          "$VPY" -m pip install "$pkg"
+
+      - name: Smoke test installed package
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: '"$VPY" -I "$GITHUB_WORKSPACE/src/.github/scripts/smoke_installed.py"'
+
+      - name: Reinstall / upgrade path
+        shell: bash
+        run: |
+          "$VPY" -m pip install --force-reinstall --no-deps dist/refdeck-*.whl
+          "$VPY" -I -c "import refdeck; print(refdeck.__version__)"
+
+      - name: Uninstall leaves no package or scripts behind
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$VPY" -m pip uninstall -y refdeck
+          if "$VPY" -I -c "import refdeck" 2>/dev/null; then echo "refdeck still importable" >&2; exit 1; fi
+          bindir=$(dirname "$VPY")
+          if ls "$bindir" | grep -E '^(refdeck|rdrename|rdlist|rdclean|rdconfig|rdclip)(\.exe)?$'; then
+            echo "console scripts left behind" >&2; exit 1
+          fi
+
+  tests:
+    name: pytest on ${{ matrix.os }} / py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows is excluded: tests/test_rdinit.py drives the POSIX `rdinit`
+        # sh script. Windows install behaviour is covered by install-test.
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          allow-prereleases: true
+
+      - name: Install package with test dependencies (pytest, Pillow)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      # tests/test_rdinit.py invokes ./rdinit with 15 s timeouts. On a fresh
+      # checkout the first rdinit call must create <repo>/.venv and pip-install
+      # REFdeck, which exceeds those timeouts, so bootstrap it once up front
+      # (exactly what a developer's first `./rdinit --install-only` does).
+      - name: Bootstrap rdinit environment
+        env:
+          RDINIT_BIN_DIR: ${{ runner.temp }}/rdinit-bin
+          RDINIT_SKIP_RC: "1"
+        run: ./rdinit --install-only
+
+      - name: Run test suite
+        run: python -m pytest -ra

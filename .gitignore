@@ -96,6 +96,3 @@ rdfs/
 .refdeck_test_config/
 .settings_tmp_*.json
 settings.json
-
-# Automated test suite (not needed at runtime by end users)
-tests/

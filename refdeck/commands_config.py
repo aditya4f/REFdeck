@@ -103,9 +103,15 @@ class CommandConfig:
 
 
 def get_repo_commands_path() -> Path | None:
-    """Locate commands.toml in the source checkout if present."""
-    candidate = Path(__file__).resolve().parent.parent / "commands.toml"
-    if candidate.is_file():
+    """Locate commands.toml in the source checkout if present.
+
+    Only honoured inside a REFdeck checkout (next to pyproject.toml). When
+    installed from a wheel the parent directory is site-packages, where an
+    unrelated commands.toml must never be picked up.
+    """
+    repo_root = Path(__file__).resolve().parent.parent
+    candidate = repo_root / "commands.toml"
+    if candidate.is_file() and (repo_root / "pyproject.toml").is_file():
         return candidate
     return None
 

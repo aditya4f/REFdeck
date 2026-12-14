@@ -12,6 +12,7 @@ It is built for developers working with terminal AI coding agents on **Termux / 
 - [Key Features](#key-features)
 - [Supported Platforms & Verification Status](#supported-platforms--verification-status)
 - [Installation](#installation)
+  - [Quick Install (PyPI)](#quick-install-pypi)
   - [Android / Termux (Recommended with `rdinit`)](#android--termux-recommended-with-rdinit)
   - [Linux](#linux)
   - [macOS](#macos)
@@ -91,7 +92,40 @@ Requires **Python 3.10+** (`pyproject.toml` targets Python `3.10` through `3.14`
 
 ## Installation
 
-### Prerequisites
+### Quick Install (PyPI)
+
+```bash
+pip install refdeck
+```
+
+That's it: REFdeck is pure Python with **no required runtime dependencies**, so the same wheel installs on Linux, macOS, Windows and Android/Termux. It provides the `refdeck`, `rdrename`, `rdlist`, `rdclean`, `rdconfig` and `rdclip` commands (`python -m refdeck` works too).
+
+| Platform | Recommended command |
+| --- | --- |
+| **Termux** | `pkg install python` then `pip install refdeck` |
+| **Linux / macOS** | `pipx install refdeck` (or `python3 -m pip install --user refdeck`, or `pip install refdeck` inside a venv) |
+| **Windows** | `py -m pip install refdeck` (or `pipx install refdeck`) |
+
+> On distros that mark the system Python as "externally managed" (Debian/Ubuntu 23.04+, Fedora, Homebrew Python), `pip install` outside a virtual environment is refused; use `pipx` or a venv instead.
+
+Optional extras:
+
+```bash
+pip install "refdeck[pillow]"   # extra strict Pillow decode pass for raster images
+```
+
+**Upgrade / uninstall:**
+
+```bash
+pip install --upgrade refdeck
+pip uninstall refdeck
+```
+
+`pip uninstall` removes the package and its commands only. Your uploaded references (`refds/` inside each project) and your user settings directory (`~/.config/refdeck` on POSIX/Termux, `%APPDATA%\refdeck` on Windows) are never touched by install, upgrade or uninstall; delete them manually if you no longer want them.
+
+The sections below cover installing **from source** (Git checkout), including the `rdinit` bootstrapper for Termux.
+
+### Prerequisites (source install)
 
 - **Python 3.10 or newer** (`python --version` or `python3 --version`)
 - **`pip`** (or Python `venv` + `ensurepip`)
@@ -212,6 +246,12 @@ A healthy `refdeck doctor` output confirms Python version, command configuration
 ---
 
 ### Updating & Uninstalling
+
+**Update a PyPI install:**
+
+```bash
+python -m pip install --upgrade refdeck
+```
 
 **Update from a cloned checkout:**
 
@@ -670,7 +710,7 @@ User settings live in JSON at:
 
 ### Custom CLI Commands (`commands.toml`)
 
-Command names and aliases are decoupled from Python functions via [commands.toml](commands.toml):
+Command names and aliases are decoupled from Python functions via [commands.toml](https://github.com/aditya4f/REFdeck/blob/main/commands.toml):
 
 ```toml
 [commands]
@@ -856,17 +896,17 @@ Run tests with `pytest`:
 python -m pytest -v
 ```
 
-*(Note: `pyproject.toml` configures `testpaths = ["tests"]`. In the public release repository `.gitignore` excludes `tests/` from end-user checkouts; contributors can add/run local `pytest` suites under `tests/` or verify packaging with `python -m pip install --no-deps --target <tmpdir> .` and `python -m compileall refdeck`.)*
+*(Note: `pyproject.toml` configures `testpaths = ["tests"]`. The suite lives in `tests/` and runs in CI on every push and pull request (it is not shipped in the wheel or sdist). You can also verify packaging with `python -m pip install --no-deps --target <tmpdir> .` and `python -m compileall refdeck`.)*
 
 ### Contributing & Reporting Bugs
 
 Contributions, bug reports, and feature requests are welcome via GitHub Issues and Pull Requests on [github.com/aditya4f/REFdeck](https://github.com/aditya4f/REFdeck):
 
-1. Preserve zero mandatory runtime dependencies (`dependencies = []` in [pyproject.toml](pyproject.toml)).
+1. Preserve zero mandatory runtime dependencies (`dependencies = []` in [pyproject.toml](https://github.com/aditya4f/REFdeck/blob/main/pyproject.toml)).
 2. Preserve strict localhost isolation, session auth, Fetch Metadata/CSRF guards, decompression-bomb limits, and symlink-safe filesystem containment.
 3. Run `refdeck doctor`, `python -m compileall refdeck`, and any local tests before opening a pull request.
 4. When filing bug reports, please include the output of `refdeck version -v` and `refdeck doctor` (removing any personal project path details if sensitive).
 
 ### License
 
-Released under the [MIT License](LICENSE).
+Released under the [MIT License](https://github.com/aditya4f/REFdeck/blob/main/LICENSE).
