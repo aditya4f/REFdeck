@@ -1,5 +1,10 @@
 # REFdeck
 
+[![PyPI](https://img.shields.io/pypi/v/refdeck.svg)](https://pypi.org/project/refdeck/)
+[![Python versions](https://img.shields.io/pypi/pyversions/refdeck.svg)](https://pypi.org/project/refdeck/)
+[![CI](https://github.com/aditya4f/REFdeck/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/aditya4f/REFdeck/actions/workflows/build.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/aditya4f/REFdeck/blob/main/LICENSE)
+
 **REFdeck** is a lightweight, local-first CLI utility for uploading screenshots, images, vector diagrams, documents, and ZIP reference bundles into a coding project's local reference directory.
 
 It is built for developers working with terminal AI coding agents on **Termux / Android**, mobile browsers, and **remote SSH sessions**, as well as Linux, macOS, and Windows desktops—eliminating manual file transfers across storage folders while keeping files completely local and `.gitignore`-safe.
@@ -45,6 +50,10 @@ It is built for developers working with terminal AI coding agents on **Termux / 
 - [Security & Privacy Model](#security--privacy-model)
 - [Troubleshooting](#troubleshooting)
 - [Project Information](#project-information)
+  - [Project Structure](#project-structure)
+  - [Development & Testing](#development--testing)
+  - [Contributing, Security & Changelog](#contributing-security--changelog)
+  - [License](#license)
 
 ---
 
@@ -84,9 +93,9 @@ Requires **Python 3.10+** (`pyproject.toml` targets Python `3.10` through `3.14`
 | Platform | Verification Status | Notes |
 | --- | --- | --- |
 | **Android / Termux (`aarch64`)** | **Tested directly** | Python `3.14.10` `.venv`, wheel build/install, `rdinit`, CLI commands, `refdeck doctor`, `/sdcard` & `$HOME` storage, and real device screenshots/camera uploads verified. Live Chromium/Brave touch UI was checked via HTTP client + `node` DOM/VM tests rather than manual screen taps here. |
-| **Linux (`aarch64`)** | **Tested directly** | Full automated `pytest` suite (`148` tests) run on Python `3.14.4` (both with Pillow and mocked without Pillow / without `os.link`). |
-| **macOS** | **Expected to work (untested on hardware)** | Standard library HTTP/path handling and `pbcopy` integration are implemented cleanly; `pbcopy` fallback is unit-tested via mocks only. |
-| **Windows** | **Expected to work (untested on hardware)** | Windows path validation, `SO_EXCLUSIVEADDRUSE`, OpenProcess PID checks, `clip.exe`/PowerShell clipboard, `.cmd` shims, and `%APPDATA%` config paths are implemented and covered via mocked unit tests; native Windows PowerShell/CMD execution was not run interactively here. |
+| **Linux** | **Tested in CI + directly** | Full `pytest` suite on Python `3.10` and `3.14` in CI (plus `aarch64` locally); wheel and sdist installs with a real-upload smoke test on `3.10`, `3.12` and `3.14`. |
+| **macOS** | **Tested in CI** | Full `pytest` suite on Python `3.12` (GitHub-hosted macOS); the release workflow also smoke-tests the published wheel on macOS. Clipboard uses the built-in `pbcopy`. Not yet exercised manually on a desktop browser. |
+| **Windows** | **Tested in CI (install & smoke)** | Wheel install, all CLI entry points and a real server upload on Python `3.10` and `3.14`. Windows-specific paths, `SO_EXCLUSIVEADDRUSE`, PID checks, `clip.exe`/PowerShell clipboard and `.cmd` shims are covered by mocked unit tests; the full `pytest` suite is not run on Windows because part of it drives the POSIX `rdinit` script. |
 
 ---
 
@@ -829,6 +838,7 @@ Formats are detected strictly from magic headers and file structure—never from
 - **Browser security headers**: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `Cross-Origin-Resource-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, strict `Content-Security-Policy` (`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`), and `Content-Security-Policy: sandbox` on `/api/references/content`.
 - **Filesystem containment**: Rejects `..`, `/`, `\`, NUL bytes, reserved Windows device names, symlinked project storage/group dirs, and symlinked targets (`O_DIRECTORY | O_NOFOLLOW` descriptor checks + `os.lstat` validation + non-overwriting atomic link, with a conflict-checked `rename` fallback on filesystems without hard links such as Android shared storage; that fallback cannot guard against another program creating the same name at the same instant). Never performs recursive deletes.
 - **Privacy**: 100% local execution, zero external requests, zero analytics, zero cloud storage.
+- **Reporting vulnerabilities**: please use [private vulnerability reporting](https://github.com/aditya4f/REFdeck/security/advisories/new), not public issues. See [SECURITY.md](https://github.com/aditya4f/REFdeck/blob/main/SECURITY.md).
 
 ### Honest Limitations
 
@@ -864,61 +874,55 @@ Run `refdeck doctor` inside your project directory first—every failed check in
 
 ```text
 REFdeck/
-├── commands.toml             # Default CLI command names and aliases
-├── LICENSE                   # MIT License
-├── pyproject.toml            # Packaging metadata (flit_core, zero runtime deps)
+├── refdeck/                  # The package (standard library only)
+│   ├── __init__.py           # Package version (__version__)
+│   ├── __main__.py           # `python -m refdeck`
+│   ├── cli.py                # Main refdeck entry, subcommands, server lifecycle, UI
+│   ├── clipboard.py          # Cross-platform clipboard helpers + non-mutating detector
+│   ├── commands_config.py    # TOML parser, validator, shim installer, shell snippets
+│   ├── config.py             # Defaults, limits, settings persistence, RefdeckConfig
+│   ├── doctor.py             # `refdeck doctor` environment/storage/network checks
+│   ├── extra_cli.py          # rdlist / rdclean / rdconfig / rdclip handlers
+│   ├── multipart.py          # Streaming RFC 7578 multipart/form-data parser
+│   ├── naming.py             # Smart filename classification & sanitization
+│   ├── rename_cli.py         # `rdrename` handler
+│   ├── security.py           # Token auth, Host/Origin/Fetch Metadata checks, headers
+│   ├── server.py             # ThreadingHTTPServer endpoints and error mapping
+│   ├── session.py            # Per-project active session tracking (0o600)
+│   ├── storage.py            # Groups, sequential naming, atomic commits, .gitignore
+│   ├── term.py               # Width/color-aware CLI output formatting
+│   ├── uploader.py           # Binary/structural validation & safe ZIP extraction
+│   └── web/                  # Static UI: index.html, app.js, style.css, theme.js
+├── tests/                    # pytest suite (conftest.py holds shared helpers)
+├── .github/                  # CI & release workflows, smoke test, issue/PR templates
+├── commands.toml             # Default CLI command names and aliases (checkouts)
 ├── rdinit                    # Self-locating Termux/POSIX bootstrapper & launcher
-├── README.md
-└── refdeck/
-    ├── __init__.py           # Package version (__version__)
-    ├── cli.py                # Main refdeck entry, subcommands, server lifecycle, UI
-    ├── clipboard.py          # Cross-platform clipboard helpers + non-mutating detector
-    ├── commands_config.py    # TOML parser, validator, shim installer, shell snippets
-    ├── config.py             # Defaults, limits, settings persistence, RefdeckConfig
-    ├── doctor.py             # `refdeck doctor` environment/storage/network checks
-    ├── extra_cli.py          # rdlist / rdclean / rdconfig / rdclip handlers
-    ├── multipart.py          # Streaming RFC 7578 multipart/form-data parser
-    ├── naming.py             # Smart filename classification & sanitization
-    ├── rename_cli.py         # `rdrename` handler
-    ├── security.py           # Token auth, Host/Origin/Fetch Metadata checks, headers
-    ├── server.py             # ThreadingHTTPServer endpoints and error mapping
-    ├── session.py            # Per-project active session tracking (0o600)
-    ├── storage.py            # Groups, sequential naming, atomic commits, .gitignore
-    ├── term.py               # Width/color-aware CLI output formatting
-    ├── uploader.py           # Binary/structural validation & safe ZIP extraction
-    └── web/
-        ├── app.js            # Upload queue, preview, filters, settings, copy actions
-        ├── index.html        # Mobile-first web interface HTML shell
-        ├── style.css         # Full-viewport responsive styles & dark mode tokens
-        └── theme.js          # Synchronous system/manual theme loader (zero FOUC)
+├── pyproject.toml            # Packaging metadata (flit_core, zero runtime deps)
+├── CHANGELOG.md              # Release notes
+├── CONTRIBUTING.md           # Contributor guide
+├── RELEASING.md              # Maintainer release procedure (Trusted Publishing)
+├── SECURITY.md               # Vulnerability reporting policy
+├── LICENSE                   # MIT License
+└── README.md
 ```
 
 ### Development & Testing
 
-Install editable package with dev/optional test tools inside a virtual environment:
-
 ```bash
-python -m venv .venv
-source .venv/bin/activate     # Windows PowerShell: .\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev,pillow]"
+git clone https://github.com/aditya4f/REFdeck.git
+cd REFdeck
+python3 -m venv .venv && source .venv/bin/activate   # Windows: .\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev]"                    # pytest + Pillow
+python -m pytest
 ```
 
-Run tests with `pytest`:
+The full contributor setup (Termux, linting with `ruff`, packaging checks, the CI matrix and conventions) is in [CONTRIBUTING.md](https://github.com/aditya4f/REFdeck/blob/main/CONTRIBUTING.md).
 
-```bash
-python -m pytest -v
-```
+### Contributing, Security & Changelog
 
-*(Note: `pyproject.toml` configures `testpaths = ["tests"]`. The suite lives in `tests/` and runs in CI on every push and pull request (it is not shipped in the wheel or sdist). You can also verify packaging with `python -m pip install --no-deps --target <tmpdir> .` and `python -m compileall refdeck`.)*
-
-### Contributing & Reporting Bugs
-
-Contributions, bug reports, and feature requests are welcome via GitHub Issues and Pull Requests on [github.com/aditya4f/REFdeck](https://github.com/aditya4f/REFdeck):
-
-1. Preserve zero mandatory runtime dependencies (`dependencies = []` in [pyproject.toml](https://github.com/aditya4f/REFdeck/blob/main/pyproject.toml)).
-2. Preserve strict localhost isolation, session auth, Fetch Metadata/CSRF guards, decompression-bomb limits, and symlink-safe filesystem containment.
-3. Run `refdeck doctor`, `python -m compileall refdeck`, and any local tests before opening a pull request.
-4. When filing bug reports, please include the output of `refdeck version -v` and `refdeck doctor` (removing any personal project path details if sensitive).
+- **Contributing**: bug reports, fixes and features are welcome through [Issues](https://github.com/aditya4f/REFdeck/issues) and pull requests. Start with [CONTRIBUTING.md](https://github.com/aditya4f/REFdeck/blob/main/CONTRIBUTING.md). Bug reports should include `refdeck version -v` and `refdeck doctor` output (with private paths removed).
+- **Security**: report vulnerabilities privately as described in [SECURITY.md](https://github.com/aditya4f/REFdeck/blob/main/SECURITY.md), never in public issues.
+- **Changelog**: see [CHANGELOG.md](https://github.com/aditya4f/REFdeck/blob/main/CHANGELOG.md) for what changed in each release.
 
 ### License
 

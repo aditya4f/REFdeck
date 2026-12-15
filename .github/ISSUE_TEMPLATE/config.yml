@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability (private)
+    url: https://github.com/aditya4f/REFdeck/security/advisories/new
+    about: Please report vulnerabilities privately, never in public issues.
+  - name: Contributing guide
+    url: https://github.com/aditya4f/REFdeck/blob/main/CONTRIBUTING.md
+    about: Development setup, tests and pull request workflow.
