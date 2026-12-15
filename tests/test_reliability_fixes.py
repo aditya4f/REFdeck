@@ -576,6 +576,38 @@ def test_settings_temp_file_removed_when_replace_fails(tmp_path: Path, monkeypat
     monkeypatch.setattr(config_mod.os, "replace", os.replace)
 
 
+def test_settings_file_is_owner_only_and_never_written_through_symlinks(tmp_path: Path, monkeypatch) -> None:
+    import os
+    import stat
+
+    import pytest
+
+    import refdeck.config as config_mod
+
+    config_mod.save_user_settings({"rename_enabled": False})
+    settings_path = config_mod.get_settings_path()
+    assert config_mod.load_user_settings()["rename_enabled"] is False
+    if os.name == "posix":
+        assert stat.S_IMODE(settings_path.stat().st_mode) == 0o600
+
+    # A planted temp-name symlink must never be followed (O_EXCL | O_NOFOLLOW),
+    # and the failed save must not delete what it did not create.
+    victim = tmp_path / "victim.txt"
+    victim.write_text("untouched", encoding="utf-8")
+    planted = settings_path.parent / ".settings_tmp_planted.json"
+    try:
+        planted.symlink_to(victim)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable on this platform")
+
+    monkeypatch.setattr(config_mod.secrets, "token_hex", lambda _n=6: "planted")
+    with pytest.raises(FileExistsError):
+        config_mod.save_user_settings({"rename_enabled": True})
+    assert victim.read_text(encoding="utf-8") == "untouched"
+    assert planted.is_symlink()
+    assert config_mod.load_user_settings()["rename_enabled"] is False
+
+
 # --- L7: a --force instance restores the original session record on exit ---------
 
 

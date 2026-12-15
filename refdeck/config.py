@@ -243,8 +243,19 @@ def _save_user_settings_locked(updates: dict[str, Any]) -> dict[str, Any]:
     settings_path = get_settings_path()
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = settings_path.parent / f".settings_tmp_{secrets.token_hex(6)}.json"
+    payload = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
+    # Same pattern as session records: a fresh owner-only (0600) temp file that is
+    # never opened through a pre-existing file or symlink, then renamed into place.
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    # If this open fails nothing was created, so there is nothing of ours to clean up.
+    fd = os.open(tmp_path, flags, 0o600)
     try:
-        tmp_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
         os.replace(tmp_path, settings_path)
     except BaseException:
         try:
