@@ -17,7 +17,7 @@ from refdeck.config import TEMP_FILE_PREFIX
 from refdeck.extra_cli import run_rdclean, run_rdclip, run_rdlist
 from refdeck.security import TOKEN_HEADER_NAME, generate_session_token
 from refdeck.session import build_session_record, get_active_session, write_session_record
-from refdeck.storage import ReferenceConflictError, StorageManager, StorageSecurityError
+from refdeck.storage import StorageManager
 from tests.conftest import make_image_bytes, make_test_client
 
 
@@ -266,6 +266,7 @@ def test_copy_formats_cli_and_list_formats(
     with os.fdopen(fd, "wb") as fh:
         fh.write(make_image_bytes("PNG"))
     ref_img = storage.commit_temp_file(tmp_p, ".png", preferred_stem="banner", group="ui", fmt="PNG")
+    assert ref_img.relative_path == "refds/ui/banner.png"
 
     tmp_p2, fd2 = storage.create_temp_file()
     with os.fdopen(fd2, "wb") as fh:

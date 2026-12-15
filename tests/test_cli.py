@@ -18,10 +18,7 @@ import pytest
 from refdeck import __version__
 from refdeck import cli
 from refdeck.clipboard import copy_text
-from refdeck.config import RefdeckConfig
 from refdeck.security import TOKEN_HEADER_NAME, generate_session_token
-from refdeck.server import create_server
-from refdeck.storage import StorageManager
 from tests.conftest import encode_multipart, make_image_bytes, make_test_client
 
 

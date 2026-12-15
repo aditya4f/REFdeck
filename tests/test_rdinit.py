@@ -11,12 +11,38 @@ import time
 from urllib.parse import parse_qs, urlsplit
 import urllib.request
 
+import pytest
+
 from refdeck import __version__
 from refdeck.security import TOKEN_HEADER_NAME
 from tests.conftest import encode_multipart, make_image_bytes
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RDINIT_PATH = REPO_ROOT / "rdinit"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _bootstrap_repo_rdinit_env(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Bootstrap rdinit's default <repo>/.venv once before the tests run.
+
+    In a fresh clone the first rdinit call creates the venv and pip-installs
+    REFdeck, which can take minutes, while the tests below give rdinit only a
+    few seconds per call. Doing it once here (idempotent and quick when the
+    venv is already current) keeps those timeouts measuring rdinit itself.
+    """
+    env = os.environ.copy()
+    env["RDINIT_BIN_DIR"] = str(tmp_path_factory.mktemp("rdinit-bootstrap-bin"))
+    env["RDINIT_SKIP_RC"] = "1"
+    res = subprocess.run(
+        [str(RDINIT_PATH), "--install-only"],
+        cwd=tmp_path_factory.mktemp("rdinit-bootstrap-cwd"),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=600.0,
+        check=False,
+    )
+    assert res.returncode == 0, f"rdinit bootstrap failed:\n{res.stdout}\n{res.stderr}"
 
 
 def test_rdinit_help_and_version_from_another_dir(tmp_path: Path) -> None:

@@ -15,7 +15,6 @@ from refdeck.commands_config import (
     install_command_shims,
     load_commands_config,
     parse_toml_text,
-    render_shell_aliases,
 )
 from refdeck.extra_cli import run_rdconfig
 from refdeck.security import generate_session_token
