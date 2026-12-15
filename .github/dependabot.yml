@@ -1,0 +1,17 @@
+# Keeps the SHA-pinned GitHub Actions current: Dependabot updates both the
+# commit SHA and its "# vX.Y.Z" comment. REFdeck has no runtime dependencies.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # Wait a week before proposing a newly published action version, so a
+    # compromised or quickly-retracted release is less likely to be adopted.
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci

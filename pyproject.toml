@@ -62,6 +62,13 @@ name = "refdeck"
 include = ["commands.toml", "rdinit"]
 exclude = ["tests/", "refds/", ".venv/"]
 
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+# Correctness only (syntax errors, pyflakes, bugbear); style is not enforced.
+select = ["E9", "F", "B"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
