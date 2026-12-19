@@ -15,6 +15,8 @@ from typing import Any
 STORAGE_DIR_NAME = "refds"
 GITIGNORE_FILENAME = ".gitignore"
 GITIGNORE_ENTRY = "refds/"
+# Read by ripgrep-style file search (coding-agent "@" autocomplete), never by Git.
+AGENT_IGNORE_FILENAME = ".ignore"
 DEFAULT_HOST = "127.0.0.1"
 
 DEFAULT_MAX_FILE_SIZE_MB = 15

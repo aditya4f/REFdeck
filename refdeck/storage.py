@@ -14,9 +14,10 @@ import shutil
 import stat
 import threading
 import time
-from typing import Iterator, Literal
+from typing import Callable, Iterator, Literal
 
 from refdeck.config import (
+    AGENT_IGNORE_FILENAME,
     DEFAULT_TEMP_ABANDONED_AGE_SECONDS,
     FORMAT_TO_EXTENSION,
     GITIGNORE_ENTRY,
@@ -155,6 +156,7 @@ class GitignoreResult:
         "already_present",
         "skipped_readonly",
         "skipped_error",
+        "skipped_user_rule",
     ]
     path: Path
     warning: str | None = None
@@ -313,89 +315,84 @@ def resolve_rename_target(old_name: str, new_name: str) -> str:
     return target_name
 
 
-def ensure_gitignore(project_dir: Path, entry: str = GITIGNORE_ENTRY) -> GitignoreResult:
-    """Ensure the REFdeck storage folder is listed in `.gitignore` safely."""
-    project_root = project_dir.resolve(strict=True)
-    gitignore_path = project_root / GITIGNORE_FILENAME
-    bare = entry.strip().strip("/")
-    if not bare:
-        bare = STORAGE_DIR_NAME
-    canonical_entry = f"{bare}/"
-    equivalents = {bare, f"{bare}/", f"/{bare}", f"/{bare}/"}
+def _ensure_lines_in_ignore_file(
+    ignore_path: Path,
+    *,
+    manual_rule: str,
+    inspect: Callable[[list[str]], str | None],
+    addition_lines: list[str],
+    user_rule_warning: str | None = None,
+) -> GitignoreResult:
+    """Append `addition_lines` to an ignore file unless `inspect` says otherwise.
+
+    `inspect` receives the file's stripped lines and returns `"already_present"`,
+    `"skipped_user_rule"` or `None` (append). Symlinks and non-regular files are
+    never followed or modified, read-only files are left alone, and an existing
+    file's line endings are preserved.
+    """
+    display = ignore_path.name
+    manual_hint = f"Please add '{manual_rule}' manually."
 
     try:
-        st = os.lstat(gitignore_path)
+        st = os.lstat(ignore_path)
     except FileNotFoundError:
         st = None
     except OSError:
         return GitignoreResult(
             status="skipped_error",
-            path=gitignore_path,
-            warning=(
-                f"Could not inspect {GITIGNORE_FILENAME}. "
-                f"Please add '{canonical_entry}' manually."
-            ),
+            path=ignore_path,
+            warning=f"Could not inspect {display}. {manual_hint}",
         )
 
     if st is not None:
         if stat.S_ISLNK(st.st_mode):
             return GitignoreResult(
                 status="skipped_error",
-                path=gitignore_path,
-                warning=(
-                    f"Skipping {GITIGNORE_FILENAME} because it is a symbolic link. "
-                    f"Please add '{canonical_entry}' manually."
-                ),
+                path=ignore_path,
+                warning=f"Skipping {display} because it is a symbolic link. {manual_hint}",
             )
         if not stat.S_ISREG(st.st_mode):
             return GitignoreResult(
                 status="skipped_error",
-                path=gitignore_path,
-                warning=(
-                    f"Skipping {GITIGNORE_FILENAME} because it is not a regular file. "
-                    f"Please add '{canonical_entry}' manually."
-                ),
+                path=ignore_path,
+                warning=f"Skipping {display} because it is not a regular file. {manual_hint}",
             )
-        if not _is_writable_path(gitignore_path, st.st_mode):
+        if not _is_writable_path(ignore_path, st.st_mode):
             return GitignoreResult(
                 status="skipped_readonly",
-                path=gitignore_path,
-                warning=(
-                    f"'{GITIGNORE_FILENAME}' is read-only. "
-                    f"Please add '{canonical_entry}' manually."
-                ),
+                path=ignore_path,
+                warning=f"'{display}' is read-only. {manual_hint}",
             )
 
         try:
-            content = gitignore_path.read_bytes().decode("utf-8", errors="replace")
+            content = ignore_path.read_bytes().decode("utf-8", errors="replace")
         except OSError:
             return GitignoreResult(
                 status="skipped_error",
-                path=gitignore_path,
-                warning=(
-                    f"Could not read {GITIGNORE_FILENAME}. "
-                    f"Please add '{canonical_entry}' manually."
-                ),
+                path=ignore_path,
+                warning=f"Could not read {display}. {manual_hint}",
             )
 
-        for raw_line in content.splitlines():
-            stripped = raw_line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if stripped in equivalents:
-                return GitignoreResult(status="already_present", path=gitignore_path)
+        verdict = inspect([line.strip() for line in content.splitlines()])
+        if verdict == "already_present":
+            return GitignoreResult(status="already_present", path=ignore_path)
+        if verdict == "skipped_user_rule":
+            return GitignoreResult(
+                status="skipped_user_rule", path=ignore_path, warning=user_rule_warning
+            )
 
         newline = "\r\n" if "\r\n" in content else "\n"
+        body = newline.join(addition_lines) + newline
         if not content or content.endswith(("\n", "\r")):
-            addition = f"{canonical_entry}{newline}"
+            addition = body
         else:
-            addition = f"{newline}{canonical_entry}{newline}"
+            addition = f"{newline}{body}"
 
         try:
             flags = os.O_WRONLY | os.O_APPEND
             if hasattr(os, "O_NOFOLLOW"):
                 flags |= os.O_NOFOLLOW
-            fd = os.open(gitignore_path, flags)
+            fd = os.open(ignore_path, flags)
             try:
                 os.write(fd, addition.encode("utf-8"))
             finally:
@@ -403,51 +400,131 @@ def ensure_gitignore(project_dir: Path, entry: str = GITIGNORE_ENTRY) -> Gitigno
         except PermissionError:
             return GitignoreResult(
                 status="skipped_readonly",
-                path=gitignore_path,
-                warning=(
-                    f"Cannot modify '{GITIGNORE_FILENAME}' (permission denied). "
-                    f"Please add '{canonical_entry}' manually."
-                ),
+                path=ignore_path,
+                warning=f"Cannot modify '{display}' (permission denied). {manual_hint}",
             )
         except OSError:
             return GitignoreResult(
                 status="skipped_error",
-                path=gitignore_path,
-                warning=(
-                    f"Could not update {GITIGNORE_FILENAME}. "
-                    f"Please add '{canonical_entry}' manually."
-                ),
+                path=ignore_path,
+                warning=f"Could not update {display}. {manual_hint}",
             )
-        return GitignoreResult(status="updated", path=gitignore_path)
+        return GitignoreResult(status="updated", path=ignore_path)
 
     try:
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
-        fd = os.open(gitignore_path, flags, 0o644)
+        fd = os.open(ignore_path, flags, 0o644)
         try:
-            os.write(fd, f"{canonical_entry}\n".encode("utf-8"))
+            os.write(fd, ("\n".join(addition_lines) + "\n").encode("utf-8"))
         finally:
             os.close(fd)
     except PermissionError:
         return GitignoreResult(
             status="skipped_readonly",
-            path=gitignore_path,
-            warning=(
-                f"Cannot create '{GITIGNORE_FILENAME}' (permission denied). "
-                f"Please add '{canonical_entry}' manually."
-            ),
+            path=ignore_path,
+            warning=f"Cannot create '{display}' (permission denied). {manual_hint}",
         )
     except OSError:
         return GitignoreResult(
             status="skipped_error",
-            path=gitignore_path,
-            warning=(
-                f"Could not create '{GITIGNORE_FILENAME}'. "
-                f"Please add '{canonical_entry}' manually."
-            ),
+            path=ignore_path,
+            warning=f"Could not create '{display}'. {manual_hint}",
         )
-    return GitignoreResult(status="created", path=gitignore_path)
+    return GitignoreResult(status="created", path=ignore_path)
+
+
+def ensure_gitignore(project_dir: Path, entry: str = GITIGNORE_ENTRY) -> GitignoreResult:
+    """Ensure the REFdeck storage folder is listed in `.gitignore` safely."""
+    project_root = project_dir.resolve(strict=True)
+    bare = entry.strip().strip("/")
+    if not bare:
+        bare = STORAGE_DIR_NAME
+    canonical_entry = f"{bare}/"
+    equivalents = {bare, f"{bare}/", f"/{bare}", f"/{bare}/"}
+
+    def inspect(lines: list[str]) -> str | None:
+        if any(line in equivalents for line in lines if not line.startswith("#")):
+            return "already_present"
+        return None
+
+    return _ensure_lines_in_ignore_file(
+        project_root / GITIGNORE_FILENAME,
+        manual_rule=canonical_entry,
+        inspect=inspect,
+        addition_lines=[canonical_entry],
+    )
+
+
+def agent_ignore_rules(storage_dir_name: str = STORAGE_DIR_NAME) -> list[str]:
+    """Return the `.ignore` rules that re-include the storage folder for file search.
+
+    `.gitignore` keeps references out of Git, but ripgrep-style file search (used
+    by coding-agent `@` autocomplete) honours it too. `.ignore` is read by those
+    tools, takes precedence over `.gitignore`, and is never read by Git. The rules
+    are anchored to the project root, cover group sub-folders and files hidden by
+    broader patterns such as `*.png`, and keep in-flight temp fragments hidden.
+    """
+    name = validate_storage_dir_name(storage_dir_name)
+    return [f"!/{name}/", f"!/{name}/**", f"/{name}/**/{TEMP_FILE_PREFIX}*"]
+
+
+def agent_ignore_verdict(lines: list[str], storage_dir_name: str = STORAGE_DIR_NAME) -> str | None:
+    """Classify `.ignore` lines: `"already_present"`, `"skipped_user_rule"` or `None`.
+
+    Rules are replayed in order because the last matching rule wins. An explicit
+    user rule hiding the storage folder (`refds/`, `/refds`, ...) is respected.
+    """
+    name = validate_storage_dir_name(storage_dir_name)
+    whitelist_dir, whitelist_all, hide_temps = agent_ignore_rules(name)
+    hiding = {name, f"{name}/", f"/{name}", f"/{name}/"}
+    user_hides = has_dir = has_all = temps_hidden = False
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped in hiding:
+            user_hides, has_dir, has_all = True, False, False
+        elif stripped == whitelist_dir:
+            user_hides, has_dir = False, True
+        elif stripped == whitelist_all:
+            has_all, temps_hidden = True, False
+        elif stripped == hide_temps:
+            temps_hidden = has_all
+    if user_hides:
+        return "skipped_user_rule"
+    if has_dir and has_all and temps_hidden:
+        return "already_present"
+    return None
+
+
+def ensure_agent_ignore(
+    project_dir: Path, storage_dir_name: str = STORAGE_DIR_NAME
+) -> GitignoreResult:
+    """Ensure `.ignore` re-includes the storage folder for coding-agent file search.
+
+    Git does not read `.ignore`, so references stay out of commits. An explicit
+    user rule in `.ignore` that hides the storage folder is respected.
+    """
+    project_root = project_dir.resolve(strict=True)
+    rules = agent_ignore_rules(storage_dir_name)
+    name = validate_storage_dir_name(storage_dir_name)
+
+    return _ensure_lines_in_ignore_file(
+        project_root / AGENT_IGNORE_FILENAME,
+        manual_rule="', '".join(rules),
+        inspect=lambda lines: agent_ignore_verdict(lines, name),
+        addition_lines=[
+            f"# REFdeck: keep {name}/ visible to coding-agent file search (@ mentions).",
+            f"# Git does not read this file; .gitignore still keeps {name}/ out of commits.",
+            *rules,
+        ],
+        user_rule_warning=(
+            f"{AGENT_IGNORE_FILENAME} hides '{name}/' on purpose; leaving it unchanged, "
+            "so coding agents may not list your references."
+        ),
+    )
 
 
 class StorageManager:

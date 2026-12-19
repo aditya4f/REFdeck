@@ -45,6 +45,7 @@ from refdeck.storage import (
     StorageError,
     StorageManager,
     StorageUnavailableError,
+    ensure_agent_ignore,
     ensure_gitignore,
 )
 from refdeck.term import (
@@ -774,11 +775,13 @@ def _run_serve_impl(args: argparse.Namespace) -> int:
         return 1
 
     settings = load_user_settings()
-    gi_result = (
-        ensure_gitignore(storage.project_dir, entry=f"{storage.storage_dir_name}/")
-        if settings.get("auto_gitignore", True)
-        else None
-    )
+    gi_result = None
+    agent_ignore_result = None
+    if settings.get("auto_gitignore", True):
+        gi_result = ensure_gitignore(storage.project_dir, entry=f"{storage.storage_dir_name}/")
+        # .gitignore also hides refds/ from coding-agent "@" file search; .ignore
+        # (never read by Git) re-includes it for those tools.
+        agent_ignore_result = ensure_agent_ignore(storage.project_dir, storage.storage_dir_name)
 
     try:
         sock = bind_local_socket(port=args.port, host=DEFAULT_HOST)
@@ -865,8 +868,9 @@ def _run_serve_impl(args: argparse.Namespace) -> int:
             )
         )
 
-        if gi_result is not None and gi_result.warning:
-            print_status("warn", gi_result.warning)
+        for ignore_result in (gi_result, agent_ignore_result):
+            if ignore_result is not None and ignore_result.warning:
+                print_status("warn", ignore_result.warning)
         if browser_launch is not None and browser_launch.status == "unverified":
             print_status(
                 "info",
