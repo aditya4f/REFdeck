@@ -196,6 +196,15 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
 
+      # tests/test_agent_discovery.py checks "@" file discovery with real ripgrep
+      # (the engine coding agents use) and skips without it, so install it.
+      - name: Install ripgrep
+        run: |
+          if command -v rg >/dev/null 2>&1; then rg --version | head -1
+          elif [ "$RUNNER_OS" = "macOS" ]; then brew install ripgrep
+          else sudo apt-get update -q && sudo apt-get install -y -q ripgrep
+          fi
+
       # tests/test_rdinit.py bootstraps rdinit's <repo>/.venv itself (module fixture).
       - name: Run test suite
         run: python -m pytest -ra

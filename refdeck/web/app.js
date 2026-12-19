@@ -1420,10 +1420,16 @@
   actionGitignoreBtn.addEventListener("click", async () => {
     try {
       const data = await apiRequest("/api/actions/gitignore", { method: "POST" });
-      if (data.warning) {
-        showBanner(configFeedback, data.warning, "warning");
+      const agent = data.agent_ignore || null;
+      const warnings = [data.warning, agent && agent.warning].filter(Boolean);
+      if (warnings.length) {
+        showBanner(configFeedback, warnings.join(" "), "warning");
       } else {
-        showBanner(configFeedback, ".gitignore status: " + data.status, "success");
+        let message = ".gitignore status: " + data.status;
+        if (agent) {
+          message += "; .ignore (agent file search) status: " + agent.status;
+        }
+        showBanner(configFeedback, message + ".", "success");
       }
     } catch (err) {
       showBanner(configFeedback, err.message || "Unable to update .gitignore.", "error");

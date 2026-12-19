@@ -20,13 +20,14 @@ from refdeck.clipboard import detect_clipboard_backend
 from refdeck.commands_config import CommandConfigError, load_commands_config
 from refdeck.config import (
     ACTIVE_SESSION_TEMP_MIN_AGE_SECONDS,
+    AGENT_IGNORE_FILENAME,
     DEFAULT_HOST,
     TEMP_FILE_PREFIX,
     get_settings_path,
     load_user_settings,
 )
 from refdeck.session import get_active_session, list_all_sessions
-from refdeck.storage import StorageError, StorageManager
+from refdeck.storage import StorageError, StorageManager, agent_ignore_verdict
 from refdeck.term import TerminalStyle, emit_lines, print_error, print_unexpected_error
 
 
@@ -54,6 +55,57 @@ def _detect_environment_label() -> str:
     ):
         return f"Termux/Android ({platform.machine()})"
     return f"{platform.system()} ({platform.machine()})"
+
+
+def _agent_search_check(
+    project_root: Path, storage_name: str, *, gitignored: bool, auto_setup: bool
+) -> DiagnosticCheck:
+    """Report whether references are visible to coding-agent `@` file search."""
+    ignore_path = project_root / AGENT_IGNORE_FILENAME
+    fix_hint = (
+        "added automatically on 'refdeck' startup"
+        if auto_setup
+        else "turn on Auto .gitignore or add the rules from README to .ignore"
+    )
+    if ignore_path.is_symlink():
+        return DiagnosticCheck(
+            "agent search",
+            "warn",
+            ".ignore is a symbolic link (auto-update skipped)",
+            "add the rules from README to .ignore manually",
+        )
+    verdict = None
+    if ignore_path.is_file():
+        try:
+            verdict = agent_ignore_verdict(
+                ignore_path.read_text(encoding="utf-8", errors="replace").splitlines(),
+                storage_name,
+            )
+        except (OSError, ValueError) as exc:
+            return DiagnosticCheck(
+                "agent search", "warn", f"cannot read .ignore ({exc})", "check permissions"
+            )
+    if verdict == "already_present":
+        return DiagnosticCheck(
+            "agent search", "ok", f".ignore re-includes '{storage_name}/' for @ file search"
+        )
+    if verdict == "skipped_user_rule":
+        return DiagnosticCheck(
+            "agent search",
+            "warn",
+            f".ignore hides '{storage_name}/' from coding-agent @ file search",
+            "remove that rule from .ignore if agents should list references",
+        )
+    if gitignored:
+        return DiagnosticCheck(
+            "agent search",
+            "warn",
+            f"'{storage_name}/' is gitignored, so coding-agent @ file search hides it",
+            fix_hint,
+        )
+    return DiagnosticCheck(
+        "agent search", "ok", f"'{storage_name}/' is not hidden by .gitignore ({fix_hint})"
+    )
 
 
 def collect_diagnostics(
@@ -257,7 +309,23 @@ def collect_diagnostics(
                 DiagnosticCheck("gitignore", "ok", "not present yet (created automatically on launch)")
             )
 
-    # 6. Clipboard check
+        # 6. Coding-agent "@" file search honours .gitignore; .ignore re-includes refds/.
+        checks.append(
+            _agent_search_check(
+                resolved_proj,
+                storage_name,
+                gitignored=gi_content is not None
+                and storage_name
+                in {
+                    line.strip().strip("/")
+                    for line in gi_content.splitlines()
+                    if line.strip() and not line.strip().startswith("#")
+                },
+                auto_setup=bool(settings.get("auto_gitignore", True)),
+            )
+        )
+
+    # 7. Clipboard check
     clip_backend, clip_detail = detect_clipboard_backend()
     if clip_backend:
         checks.append(DiagnosticCheck("clipboard", "ok", f"{clip_backend} ({clip_detail})"))

@@ -48,6 +48,7 @@ from refdeck.storage import (
     StorageManager,
     StorageSecurityError,
     StorageUnavailableError,
+    ensure_agent_ignore,
     ensure_gitignore,
 )
 from refdeck.uploader import UploadError, UploadItemError, UploadProcessor
@@ -435,9 +436,17 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 gi_res = ensure_gitignore(
                     storage.project_dir, entry=f"{storage.storage_dir_name}/"
                 )
+                agent_res = ensure_agent_ignore(storage.project_dir, storage.storage_dir_name)
                 self._send_json(
                     200,
-                    {"status": gi_res.status, "warning": gi_res.warning},
+                    {
+                        "status": gi_res.status,
+                        "warning": gi_res.warning,
+                        "agent_ignore": {
+                            "status": agent_res.status,
+                            "warning": agent_res.warning,
+                        },
+                    },
                 )
                 return
 
