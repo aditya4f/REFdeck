@@ -66,7 +66,7 @@ REFdeck turns that into a single local loop:
 1. Run `refdeck` inside any project directory.
 2. Open the local `http://127.0.0.1:<PORT>/?token=...` URL in your browser.
 3. Select files from your phone gallery/camera, drag and drop, or paste (`Ctrl+V`).
-4. REFdeck validates file contents, saves them atomically under `refds/`, ensures `.gitignore` excludes `refds/`, prints ready-to-copy paths in the terminal, and copies them to your system clipboard when available.
+4. REFdeck validates file contents, saves them atomically under `refds/`, ensures `.gitignore` excludes `refds/` from Git while `.ignore` keeps it visible to coding-agent `@` file autocomplete, prints ready-to-copy paths in the terminal, and copies them to your system clipboard when available.
 
 REFdeck is a standalone local CLI tool—not a cloud service, background daemon, database, or agent-specific plugin. Uploaded files stay on your machine without cloud transfers or format conversion.
 
@@ -307,7 +307,7 @@ refdeck
 Startup prints:
 
 ```text
-REFdeck v0.1.0
+REFdeck v0.1.1
 
   Project     /path/to/your/project
   Storage     /path/to/your/project/refds/
@@ -407,7 +407,7 @@ refdeck [serve] [-h] [-p PORT] [--no-browser] [-d DIRECTORY] [-s STORAGE] [--for
 | `-s`, `--storage STORAGE` | Configured `storage_dir` (`refds`) | Override storage folder name inside project. |
 | `--force` | `False` | Start even if an active session already exists for this project. |
 | `-v`, `--verbose` | `False` | Display active limits (`max_mb`, batch cap, rename/dedup state) and full tracebacks on unexpected errors. |
-| `-V`, `--version` | — | Print `REFdeck v0.1.0` and exit. |
+| `-V`, `--version` | — | Print `REFdeck v0.1.1` and exit. |
 
 **Examples:**
 
@@ -467,7 +467,7 @@ Exits `1` with a hint to run `refdeck` if no live session is active for that pro
 
 ### `refdeck doctor`
 
-Run non-destructive diagnostics (no probe writes, no temp-file sweeps, works on read-only folders) on Python, image validator backend, `commands.toml`, project/storage permissions, `.refdeck_tmp_*` leftovers, `.gitignore`, clipboard backend, browser launcher, loopback networking, and active/stale sessions.
+Run non-destructive diagnostics (no probe writes, no temp-file sweeps, works on read-only folders) on Python, image validator backend, `commands.toml`, project/storage permissions, `.refdeck_tmp_*` leftovers, `.gitignore`, whether references are visible to coding-agent `@` file search (`.ignore`), clipboard backend, browser launcher, loopback networking, and active/stale sessions.
 
 **Syntax:**
 
@@ -487,7 +487,7 @@ Exits `0` when all critical checks pass (`ok`/`warn`), or `1` if any check repor
 **Example output:**
 
 ```text
-REFdeck doctor (v0.1.0)
+REFdeck doctor (v0.1.1)
 
   ok    python            Python 3.14.10 on Termux/Android (aarch64)
   ok    image-validator   pure-Python validator active (zero native deps)
@@ -495,6 +495,7 @@ REFdeck doctor (v0.1.0)
   ok    project           /path/to/my-project
   ok    storage           /path/to/my-project/refds/ (3 reference(s), 1 group(s))
   ok    gitignore         lists 'refds/'
+  ok    agent search      .ignore re-includes 'refds/' for @ file search
   ok    clipboard         termux-clipboard-set (/data/data/com.termux/files/usr/bin/termux-clipboard-set)
   ok    browser           termux-open-url available
   ok    network           can bind loopback 127.0.0.1
@@ -724,7 +725,7 @@ User settings live in JSON at:
 | `rename_enabled` | Boolean | `true` (`ON`) | Map generic/random filenames to `refN`; keep meaningful names. |
 | `detect_duplicates` | Boolean | `false` (`OFF`) | Skip saving files whose SHA-256 hash matches an existing reference in storage. |
 | `auto_clipboard` | Boolean | `true` (`ON`) | Copy uploaded/renamed/moved paths to clipboard automatically during server runs. |
-| `auto_gitignore` | Boolean | `true` (`ON`) | Automatically ensure `<storage_dir>/` is listed in project `.gitignore` on startup. |
+| `auto_gitignore` | Boolean | `true` (`ON`) | On startup, ensure `<storage_dir>/` is listed in project `.gitignore` (kept out of Git) and re-included in project `.ignore` (visible to coding-agent `@` file search). When `OFF`, REFdeck touches neither file. |
 | `open_browser_default` | Boolean | `true` (`ON`) | Attempt to open the upload URL automatically on `refdeck` start. |
 | `storage_dir` | String matching `^[A-Za-z0-9._-]{1,48}$` (disallows `.`, `..`, `.git`) | `"refds"` | Default directory name inside each project. A running server keeps its folder until restarted. |
 | `max_file_size_mb` | Integer (`1`–`100`) | `15` | Per-file upload limit in megabytes. |
@@ -785,6 +786,7 @@ Inside a project (`my-project/`):
 ```text
 my-project/
 ├── .gitignore            # `<storage_dir>/` appended safely if auto_gitignore is ON
+├── .ignore               # re-includes `<storage_dir>/` for agent `@` file search (auto_gitignore ON)
 └── refds/                # or custom configured storage_dir
     ├── ref1.png          # root ("default") group
     ├── architecture.md
@@ -796,6 +798,22 @@ my-project/
 - **Group constraints**: Optional single-level names (`^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$`, excluding reserved device names and `refdeck_tmp*`; `"default"` maps to root).
 - **Atomic staging & temp cleanup**: Multipart streams write directly to `.refdeck_tmp_*` (`0o600` on POSIX) before validation and atomic commit (`os.link` or `O_CREAT|O_EXCL` copy fallback). Any incomplete temp file is discarded on error/shutdown, and orphaned temps older than `3600` seconds (`1 hour`) are swept automatically when the server or `rdclean` initializes storage (or immediately via `refdeck clean --temps`, which keeps recent temps while a server is running). Inspection commands (`status`, `doctor`, `list`, `clip`) never sweep or write. Committed references get mode `0o644` minus your umask whether they were hard-linked or copied.
 - **`.gitignore` safety**: Creates `.gitignore` atomically (`O_CREAT|O_EXCL`) if missing, appends `<storage_dir>/` using the file's existing `\n` or `\r\n` newline style without touching unrelated lines, skips duplicates (`refds`, `refds/`, `/refds`, `/refds/`), and never follows symlinked or overwrites read-only `.gitignore` files (printing a warning instead).
+- **Coding-agent `@` autocomplete (`.ignore`)**: Coding agents list files for `@` mentions with ripgrep-style discovery, which honours `.gitignore`, so the `refds/` entry that keeps references out of Git also hid them from `@` suggestions. REFdeck therefore also writes these rules to the project's `.ignore`, a file that ripgrep-style tools read with higher priority than `.gitignore` and that **Git never reads**:
+
+  ```gitignore
+  !/refds/
+  !/refds/**
+  /refds/**/.refdeck_tmp_*
+  ```
+
+  References become visible to `@` autocomplete (including group folders and files matched by broader patterns such as `*.png`), in-flight `.refdeck_tmp_*` fragments stay hidden, and `git status` / `git add -A` still ignore `refds/`. `.ignore` is managed with the same safeguards as `.gitignore` (appended with the existing newline style, never through a symlink, read-only files left alone with a warning). A rule in your own `.ignore` that hides `refds/` is respected. `.ignore` contains no reference data, so committing it is harmless and lets collaborators' agents see their own `refds/` too. Running **Sync .gitignore** in the Web UI applies both files.
+
+  | Agent | `@` autocomplete of `refds/` with this fix |
+  | --- | --- |
+  | Claude Code (v2.1.352) | Verified (real TUI, Termux/Android) |
+  | OpenAI Codex CLI (v0.177.4) | Verified (real TUI, Termux/Android) |
+  | opencode (v2.5.0) | Verified (real TUI, Termux/Android) |
+  | Tools that list files only through Git (`git ls-files`) or apply `.gitignore` themselves, such as Aider or Gemini CLI | Not verified; Git does not read `.ignore`, so these may still hide `refds/`. Reference files by path (`refds/ref1.png`), which REFdeck prints and copies, or use the tool's own option to stop honouring `.gitignore`. |
 - **Sessions**: Active sessions write metadata (`pid`, `project_dir`, `storage_dir`, `host`, `port`, `url`, `started_at`, `version`) to `<user_config_dir>/sessions/<sha256_prefix>.json` (`0o700` dir, `0o600` file). Stale sessions whose PID is dead or port is unreachable are cleaned automatically by `refdeck`, `refdeck status`, and `refdeck open`.
 
 ---
@@ -862,6 +880,7 @@ Run `refdeck doctor` inside your project directory first—every failed check in
 | **`REFdeck server already running for this project`** | Run `refdeck open` to re-open its URL, `refdeck status` to inspect, or `refdeck --force` to launch an additional instance. |
 | **Port conflict (`EADDRINUSE`)** | Omit `--port` to bind a free ephemeral port automatically, or pass another port >= 1024 with `--port <PORT>`. |
 | **Permission error or `/sdcard` issues on Termux** | Run `termux-setup-storage` and grant Android Files permission, or keep active coding repositories under Termux `$HOME` (`~/projects/...`). |
+| **Uploaded files missing from an agent's `@` autocomplete** | Run `refdeck doctor` and check the `agent search` line. Restart the agent after REFdeck creates `.ignore`, since some agents index files when they start. If `Auto .gitignore` is `OFF`, either turn it on or add the three `.ignore` rules from [Storage Layout](#storage-layout-temps--gitignore) yourself. Agents that list files only through Git ignore `.ignore`; paste the printed path instead. |
 | **Clipboard unavailable** | On Termux install `termux-api` (`pkg install termux-api`) and grant Android permission in the Termux:API app; on Linux desktop install `wl-copy`, `xclip`, or `xsel`. CLI and Web UI always still output paths when clipboard copying is unavailable. |
 | **Large camera photo fails (`413` size limit)** | Increase the limit in the web **Settings** tab or via `rdconfig set max_file_size_mb 35` (supports up to `100` MB). |
 | **`commands.toml` error on startup** | Run `rdconfig commands` to see the validation conflict (duplicate name, reserved Windows name, invalid characters) and fix `~/.config/refdeck/commands.toml` or `$REFDECK_COMMANDS_FILE`. |
