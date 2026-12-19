@@ -7,7 +7,7 @@
 
 **REFdeck** is a lightweight, local-first CLI utility for uploading screenshots, images, vector diagrams, documents, and ZIP reference bundles into a coding project's local reference directory.
 
-It is built for developers working with terminal AI coding agents on **Termux / Android**, mobile browsers, and **remote SSH sessions**, as well as Linux, macOS, and Windows desktops—eliminating manual file transfers across storage folders while keeping files completely local and `.gitignore`-safe.
+It is built for developers working with terminal AI coding agents on **Termux / Android**, mobile browsers, and **remote SSH sessions**, as well as Linux, macOS, and Windows desktops—eliminating manual file transfers across storage folders while keeping files completely local, out of Git commits, and visible to coding agents' `@` file autocomplete.
 
 ---
 
@@ -78,6 +78,7 @@ REFdeck is a standalone local CLI tool—not a cloud service, background daemon,
 - **Multi-format uploads with content verification**: Supports `PNG`, `JPG`/`JPEG`, `WEBP`, `GIF`, `BMP`, sanitized `SVG`, structural `PDF`, strict UTF-8 `TXT`/`MD`, and safely bounded `ZIP` collections.
 - **Sequential & smart automatic naming**: Saves generic camera/screenshot names (`IMG_...`, `Screenshot_...`, random hex/UUIDs) into the lowest unused `refN.<ext>` slot while keeping meaningful filenames (`desktop_ui.png`) when `rename_enabled` is `ON`. Deleting or renaming a file never renumbers existing files.
 - **Groups, search, sorting & inline management**: Organize files into single-level group folders (`refds/<group>/...`), filter by group or substring, sort (`default`, `newest`, `oldest`, `name`), preview safely inside a modal, rename inline (preserving extension), move across groups, or delete cleanly.
+- **Visible to coding-agent `@` autocomplete, invisible to Git**: `refds/` is listed in `.gitignore` and re-included in `.ignore`, so agents such as Claude Code, Codex CLI and opencode suggest uploaded files in `@` mentions while `git add` still skips them. See [Coding-agent `@` autocomplete](#storage-layout-temps--gitignore).
 - **Optional SHA-256 deduplication**: Detect exact duplicate file contents before saving (`detect_duplicates`) and return the existing reference path.
 - **Multiple path copy formats**: Copy or print paths as absolute (`abs`), project-relative (`rel`), or Markdown (`md`) links from both Web UI and CLI.
 - **Mobile-first Web UI with full-page dark mode**: Native multi-file picker, mobile camera capture (`capture="environment"`), individual upload queue with progress/cancel/retry, zero-flash automatic system theme detection (`prefers-color-scheme`) with persistent `System`/`Light`/`Dark` overrides, and live authenticated project directory display (`dir: ...`).
@@ -93,7 +94,7 @@ Requires **Python 3.10+** (`pyproject.toml` targets Python `3.10` through `3.14`
 | Platform | Verification Status | Notes |
 | --- | --- | --- |
 | **Android / Termux (`aarch64`)** | **Tested directly** | Python `3.14.10` `.venv`, wheel build/install, `rdinit`, CLI commands, `refdeck doctor`, `/sdcard` & `$HOME` storage, and real device screenshots/camera uploads verified. Live Chromium/Brave touch UI was checked via HTTP client + `node` DOM/VM tests rather than manual screen taps here. |
-| **Linux** | **Tested in CI + directly** | Full `pytest` suite on Python `3.10` and `3.14` in CI (plus `aarch64` locally); wheel and sdist installs with a real-upload smoke test on `3.10`, `3.12` and `3.14`. |
+| **Linux** | **Tested in CI + directly** | Full `pytest` suite on Python `3.10` and `3.14` in CI (plus `aarch64` locally); wheel installs on `3.10`, `3.12` and `3.14` and an sdist install on `3.12`, each with a real-upload smoke test. |
 | **macOS** | **Tested in CI** | Full `pytest` suite on Python `3.12` (GitHub-hosted macOS); the release workflow also smoke-tests the published wheel on macOS. Clipboard uses the built-in `pbcopy`. Not yet exercised manually on a desktop browser. |
 | **Windows** | **Tested in CI (install & smoke)** | Wheel install, all CLI entry points and a real server upload on Python `3.10` and `3.14`. Windows-specific paths, `SO_EXCLUSIVEADDRUSE`, PID checks, `clip.exe`/PowerShell clipboard and `.cmd` shims are covered by mocked unit tests; the full `pytest` suite is not run on Windows because part of it drives the POSIX `rdinit` script. |
 
@@ -263,7 +264,7 @@ refdeck --version
 refdeck doctor
 ```
 
-A healthy `refdeck doctor` output confirms Python version, command configuration, project writability, loopback bind capability, clipboard availability, and browser integration.
+A healthy `refdeck doctor` output confirms Python version, command configuration, project writability, `.gitignore` and `.ignore` (coding-agent `@` search) state, loopback bind capability, clipboard availability, and browser integration.
 
 ---
 
@@ -274,6 +275,8 @@ A healthy `refdeck doctor` output confirms Python version, command configuration
 ```bash
 python -m pip install --upgrade refdeck
 ```
+
+Projects you set up with an earlier version get the coding-agent `.ignore` rules the next time you run `refdeck` in them (or press **Sync .gitignore** in the Web UI), as long as `auto_gitignore` is `ON`.
 
 **Update from a cloned checkout:**
 
@@ -358,7 +361,7 @@ Use the **same port number** on both ends and open it as `127.0.0.1` (not `local
    - Copy paths per item (**Abs**, **Rel**, **MD**) or copy every listed absolute path with **Copy All Paths**.
    - Click **Rename** to change the filename stem while keeping the validated extension, **Move** to switch logical groups without renaming existing files, or **Delete** to remove an individual file.
 5. **Settings & Theme**:
-   - Switch to the **Settings** tab to configure **Appearance** (`System` | `Light` | `Dark`), toggle **Smart Rename**, **Duplicate Check (SHA-256)**, **Auto Clipboard**, **Auto .gitignore**, **Auto-Open Browser**, adjust **Storage Folder**, **Max File Size (MB)**, and **Max Files / Upload**, reset defaults, manually **Sync .gitignore**, **Clear All References** (2-step click confirmation; removes root and grouped references and reports any file it could not delete), or copy configured CLI commands. Changing **Storage Folder** is saved immediately for CLI tools, but the running server keeps saving into its current folder until restarted (the UI shows a warning).
+   - Switch to the **Settings** tab to configure **Appearance** (`System` | `Light` | `Dark`), toggle **Smart Rename**, **Duplicate Check (SHA-256)**, **Auto Clipboard**, **Auto .gitignore**, **Auto-Open Browser**, adjust **Storage Folder**, **Max File Size (MB)**, and **Max Files / Upload**, reset defaults, manually **Sync .gitignore** (updates both `.gitignore` and `.ignore`), **Clear All References** (2-step click confirmation; removes root and grouped references and reports any file it could not delete), or copy configured CLI commands. Changing **Storage Folder** is saved immediately for CLI tools, but the running server keeps saving into its current folder until restarted (the UI shows a warning).
    - Header theme button cycles modes (`System` -> opposite of resolved -> alternate -> `System`), persists in `localStorage`, follows `prefers-color-scheme` changes automatically in `System` mode, and renders full-page dark mode before first paint with no theme flash.
 
 ### Reference Naming, Groups & Management
@@ -806,14 +809,14 @@ my-project/
   /refds/**/.refdeck_tmp_*
   ```
 
-  References become visible to `@` autocomplete (including group folders and files matched by broader patterns such as `*.png`), in-flight `.refdeck_tmp_*` fragments stay hidden, and `git status` / `git add -A` still ignore `refds/`. `.ignore` is managed with the same safeguards as `.gitignore` (appended with the existing newline style, never through a symlink, read-only files left alone with a warning). A rule in your own `.ignore` that hides `refds/` is respected. `.ignore` contains no reference data, so committing it is harmless and lets collaborators' agents see their own `refds/` too. Running **Sync .gitignore** in the Web UI applies both files.
+  (With a custom `storage_dir`, its name replaces `refds`.) References become visible to `@` autocomplete (including group folders and files matched by broader patterns such as `*.png`), in-flight `.refdeck_tmp_*` fragments stay hidden, and `git status` / `git add -A` still ignore `refds/`. `.ignore` is managed with the same safeguards as `.gitignore` (appended with the existing newline style, never through a symlink, read-only files left alone with a warning). A rule in your own `.ignore` that hides `refds/` is respected. `.ignore` contains no reference data, so committing it is harmless and lets collaborators' agents see their own `refds/` too. Running **Sync .gitignore** in the Web UI applies both files.
 
-  | Agent | `@` autocomplete of `refds/` with this fix |
+  | Agent | `@` autocomplete of `refds/` (REFdeck 0.1.1) |
   | --- | --- |
   | Claude Code (v2.1.352) | Verified (real TUI, Termux/Android) |
   | OpenAI Codex CLI (v0.177.4) | Verified (real TUI, Termux/Android) |
   | opencode (v2.5.0) | Verified (real TUI, Termux/Android) |
-  | Tools that list files only through Git (`git ls-files`) or apply `.gitignore` themselves, such as Aider or Gemini CLI | Not verified; Git does not read `.ignore`, so these may still hide `refds/`. Reference files by path (`refds/ref1.png`), which REFdeck prints and copies, or use the tool's own option to stop honouring `.gitignore`. |
+  | Any other agent or editor (for example Aider or Gemini CLI) | Not verified. Tools that list files only through Git (`git ls-files`) or apply `.gitignore` rules themselves do not read `.ignore` and may still hide `refds/`. Reference files by path (`refds/ref1.png`), which REFdeck prints and copies. |
 - **Sessions**: Active sessions write metadata (`pid`, `project_dir`, `storage_dir`, `host`, `port`, `url`, `started_at`, `version`) to `<user_config_dir>/sessions/<sha256_prefix>.json` (`0o700` dir, `0o600` file). Stale sessions whose PID is dead or port is unreachable are cleaned automatically by `refdeck`, `refdeck status`, and `refdeck open`.
 
 ---
@@ -880,7 +883,7 @@ Run `refdeck doctor` inside your project directory first—every failed check in
 | **`REFdeck server already running for this project`** | Run `refdeck open` to re-open its URL, `refdeck status` to inspect, or `refdeck --force` to launch an additional instance. |
 | **Port conflict (`EADDRINUSE`)** | Omit `--port` to bind a free ephemeral port automatically, or pass another port >= 1024 with `--port <PORT>`. |
 | **Permission error or `/sdcard` issues on Termux** | Run `termux-setup-storage` and grant Android Files permission, or keep active coding repositories under Termux `$HOME` (`~/projects/...`). |
-| **Uploaded files missing from an agent's `@` autocomplete** | Run `refdeck doctor` and check the `agent search` line. Restart the agent after REFdeck creates `.ignore`, since some agents index files when they start. If `Auto .gitignore` is `OFF`, either turn it on or add the three `.ignore` rules from [Storage Layout](#storage-layout-temps--gitignore) yourself. Agents that list files only through Git ignore `.ignore`; paste the printed path instead. |
+| **Uploaded files missing from an agent's `@` autocomplete** | Run `refdeck doctor` and check the `agent search` line. If the agent was already running when `.ignore` was created, restart it in case it cached its file list. If `Auto .gitignore` is `OFF`, either turn it on or add the three `.ignore` rules from [Storage Layout](#storage-layout-temps--gitignore) yourself. Agents that list files only through Git ignore `.ignore`; paste the printed path instead. |
 | **Clipboard unavailable** | On Termux install `termux-api` (`pkg install termux-api`) and grant Android permission in the Termux:API app; on Linux desktop install `wl-copy`, `xclip`, or `xsel`. CLI and Web UI always still output paths when clipboard copying is unavailable. |
 | **Large camera photo fails (`413` size limit)** | Increase the limit in the web **Settings** tab or via `rdconfig set max_file_size_mb 35` (supports up to `100` MB). |
 | **`commands.toml` error on startup** | Run `rdconfig commands` to see the validation conflict (duplicate name, reserved Windows name, invalid characters) and fix `~/.config/refdeck/commands.toml` or `$REFDECK_COMMANDS_FILE`. |
@@ -908,7 +911,7 @@ REFdeck/
 │   ├── security.py           # Token auth, Host/Origin/Fetch Metadata checks, headers
 │   ├── server.py             # ThreadingHTTPServer endpoints and error mapping
 │   ├── session.py            # Per-project active session tracking (0o600)
-│   ├── storage.py            # Groups, sequential naming, atomic commits, .gitignore
+│   ├── storage.py            # Groups, naming, atomic commits, .gitignore/.ignore
 │   ├── term.py               # Width/color-aware CLI output formatting
 │   ├── uploader.py           # Binary/structural validation & safe ZIP extraction
 │   └── web/                  # Static UI: index.html, app.js, style.css, theme.js
@@ -934,6 +937,8 @@ python3 -m venv .venv && source .venv/bin/activate   # Windows: .\.venv\Scripts\
 python -m pip install -e ".[dev]"                    # pytest + Pillow
 python -m pytest
 ```
+
+`tests/test_agent_discovery.py` checks `@` file discovery with the real `rg` (ripgrep) binary; those tests are skipped when `rg` is not on `PATH`, so install ripgrep to run them.
 
 The full contributor setup (Termux, linting with `ruff`, packaging checks, the CI matrix and conventions) is in [CONTRIBUTING.md](https://github.com/aditya4f/REFdeck/blob/main/CONTRIBUTING.md).
 
