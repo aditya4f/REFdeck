@@ -10,12 +10,15 @@ import subprocess
 import pytest
 
 from refdeck.commands_config import (
+    DEFAULT_COMMANDS,
     CommandConfigError,
     _fallback_parse_toml,
+    configured_command_name,
     install_command_shims,
     load_commands_config,
     parse_toml_text,
 )
+from refdeck.commands_config import main as commands_config_main
 from refdeck.extra_cli import run_rdconfig
 from refdeck.security import generate_session_token
 from tests.conftest import make_test_client
@@ -177,3 +180,54 @@ def test_session_endpoint_exposes_configured_commands_and_simplified_ui(
         assert "renameReference" in app_js
     finally:
         client.close()
+
+
+def test_configured_command_name_falls_back_to_default_when_config_is_invalid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    custom_toml = tmp_path / "commands.toml"
+    custom_toml.write_text('[commands]\nlist = "rdls"\n', encoding="utf-8")
+    monkeypatch.setenv("REFDECK_COMMANDS_FILE", str(custom_toml))
+    assert configured_command_name("list") == "rdls"
+    assert configured_command_name("serve") == "refdeck"
+
+    monkeypatch.setenv("REFDECK_COMMANDS_FILE", str(tmp_path / "missing.toml"))
+    for action, default in DEFAULT_COMMANDS.items():
+        assert configured_command_name(action) == default
+
+
+def test_unreadable_repo_commands_toml_raises_config_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _UnreadableToml:
+        def is_file(self) -> bool:
+            return True
+
+        def read_text(self, encoding: str | None = None) -> str:
+            raise PermissionError("permission denied")
+
+        def __str__(self) -> str:
+            return "/repo/commands.toml"
+
+    monkeypatch.delenv("REFDECK_COMMANDS_FILE", raising=False)
+    monkeypatch.setattr(
+        "refdeck.commands_config.get_repo_commands_path", lambda: _UnreadableToml()
+    )
+    with pytest.raises(CommandConfigError, match="Cannot read /repo/commands.toml"):
+        load_commands_config()
+    # Help text still renders with the built-in names.
+    assert configured_command_name("clip") == "rdclip"
+
+
+def test_commands_config_main_reports_errors_without_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A bin dir path that is an existing file makes mkdir fail with an OSError.
+    not_a_dir = tmp_path / "bin"
+    not_a_dir.write_text("occupied", encoding="utf-8")
+    assert commands_config_main(["install", str(not_a_dir)]) == 1
+    assert capsys.readouterr().err.startswith("error: ")
+
+    monkeypatch.setenv("REFDECK_COMMANDS_FILE", str(tmp_path / "missing.toml"))
+    assert commands_config_main([]) == 1
+    assert "REFDECK_COMMANDS_FILE points to missing file" in capsys.readouterr().err

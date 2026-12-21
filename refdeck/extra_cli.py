@@ -16,6 +16,7 @@ from refdeck.commands_config import (
     ACTION_DESCRIPTIONS,
     ACTION_ORDER,
     CommandConfigError,
+    configured_command_name,
     install_command_shims,
     load_commands_config,
     render_shell_aliases,
@@ -23,7 +24,6 @@ from refdeck.commands_config import (
 from refdeck.config import (
     ACTIVE_SESSION_TEMP_MIN_AGE_SECONDS,
     DEFAULT_USER_SETTINGS,
-    PREVIEWABLE_IMAGE_FORMATS,
     STORAGE_DIR_NAME,
     get_settings_path,
     load_user_settings,
@@ -57,13 +57,6 @@ _DURATION_MULTIPLIERS = {
     "d": 86400,
     "w": 604800,
 }
-
-
-def _configured_prog(action: str, fallback: str) -> str:
-    try:
-        return load_commands_config().get_command(action)
-    except CommandConfigError:
-        return fallback
 
 
 def _parse_bool_str(raw: str) -> bool:
@@ -133,16 +126,13 @@ def format_reference_copy_value(ref: ReferenceFile, fmt_mode: str = "abs") -> st
     if fmt_mode == "rel":
         return ref.relative_path
     if fmt_mode == "md":
-        stem = Path(ref.name).stem
-        if ref.fmt in PREVIEWABLE_IMAGE_FORMATS:
-            return f"![{stem}]({ref.relative_path})"
-        return f"[{ref.name}]({ref.relative_path})"
+        return ref.markdown_link
     return str(ref.path)
 
 
 def run_rdlist(argv: list[str] | None = None) -> int:
     """List saved references inside the project's storage directory."""
-    prog_name = _configured_prog("list", "rdlist")
+    prog_name = configured_command_name("list")
     parser = argparse.ArgumentParser(
         prog=prog_name,
         description="List stored references in the project's REFdeck storage directory.",
@@ -265,7 +255,7 @@ def run_rdlist(argv: list[str] | None = None) -> int:
     if not refs:
         lines = [f"No references found in {storage_name}/."]
         if args.verbose:
-            serve_cmd = _configured_prog("serve", "refdeck")
+            serve_cmd = configured_command_name("serve")
             lines.append(f"{style.dim('hint:')} run '{serve_cmd}' inside your project to upload files")
         emit_lines(lines)
         return 0
@@ -295,7 +285,7 @@ def run_rdlist(argv: list[str] | None = None) -> int:
 
 def run_rdclean(argv: list[str] | None = None) -> int:
     """Safely delete selected, aged, temporary, or all REFdeck-managed files."""
-    prog_name = _configured_prog("clean", "rdclean")
+    prog_name = configured_command_name("clean")
     parser = argparse.ArgumentParser(
         prog=prog_name,
         description="Safely delete stored references or abandoned temp files.",
@@ -384,7 +374,7 @@ def run_rdclean(argv: list[str] | None = None) -> int:
         if args.all or args.temps or args.older_than:
             emit_lines([f"No {storage_name}/ directory found."])
             return 0
-        serve_cmd = _configured_prog("serve", "refdeck")
+        serve_cmd = configured_command_name("serve")
         print_error(
             f"no {storage_name}/ directory found",
             hint=f"run '{serve_cmd}' in this directory first or check --directory",
@@ -497,7 +487,7 @@ def run_rdclean(argv: list[str] | None = None) -> int:
 
 def run_rdconfig(argv: list[str] | None = None) -> int:
     """View or update persistent REFdeck settings and CLI commands."""
-    prog_name = _configured_prog("config", "rdconfig")
+    prog_name = configured_command_name("config")
     parser = argparse.ArgumentParser(
         prog=prog_name,
         description="View or modify persistent REFdeck settings and command aliases.",
@@ -675,7 +665,7 @@ def run_rdconfig(argv: list[str] | None = None) -> int:
 
 def run_rdclip(argv: list[str] | None = None) -> int:
     """Copy uploaded reference path(s) or Markdown links to the system clipboard."""
-    prog_name = _configured_prog("clip", "rdclip")
+    prog_name = configured_command_name("clip")
     parser = argparse.ArgumentParser(
         prog=prog_name,
         description="Copy reference absolute paths, relative paths, or Markdown references.",
@@ -759,7 +749,7 @@ def run_rdclip(argv: list[str] | None = None) -> int:
         return 1
 
     if storage is None:
-        serve_cmd = _configured_prog("serve", "refdeck")
+        serve_cmd = configured_command_name("serve")
         print_error(
             f"no {storage_name}/ directory found",
             hint=f"run '{serve_cmd}' in this directory to upload references",
@@ -794,7 +784,7 @@ def run_rdclip(argv: list[str] | None = None) -> int:
                 else:
                     print_error(
                         f"'{fname}' not found in {storage_name}/",
-                        hint=f"run '{_configured_prog('list', 'rdlist')}' to inspect available files",
+                        hint=f"run '{configured_command_name('list')}' to inspect available files",
                     )
                     return 1
         else:

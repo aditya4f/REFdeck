@@ -25,17 +25,13 @@ from refdeck.config import (
     GROUP_NAME_RE,
     MANAGED_FILENAME_RE,
     OCCUPIED_INDEX_RE,
+    PREVIEWABLE_IMAGE_FORMATS,
     REFERENCE_FILENAME_RE,
     STORAGE_DIR_NAME,
     TEMP_FILE_PREFIX,
     UPLOAD_READ_CHUNK_SIZE,
+    WINDOWS_RESERVED_STEMS,
     validate_storage_dir_name,
-)
-
-_WINDOWS_RESERVED_STEMS = frozenset(
-    {"con", "prn", "aux", "nul"}
-    | {f"com{i}" for i in range(1, 10)}
-    | {f"lpt{i}" for i in range(1, 10)}
 )
 
 _KNOWN_FILE_EXTENSIONS = frozenset(
@@ -145,6 +141,13 @@ class ReferenceFile:
         """Group-scoped identifier (`name` or `group/name`)."""
         return f"{self.group}/{self.name}" if self.group else self.name
 
+    @property
+    def markdown_link(self) -> str:
+        """Project-relative Markdown snippet: an image embed for images, a link otherwise."""
+        if self.fmt in PREVIEWABLE_IMAGE_FORMATS:
+            return f"![{Path(self.name).stem}]({self.relative_path})"
+        return f"[{self.name}]({self.relative_path})"
+
 
 @dataclass(frozen=True)
 class GitignoreResult:
@@ -214,7 +217,7 @@ def validate_group_name(group: str | None) -> str:
         return ""
     if "\x00" in cleaned or "/" in cleaned or "\\" in cleaned or ".." in cleaned:
         raise InvalidReferenceNameError("Invalid group name.")
-    if cleaned.lower() in _WINDOWS_RESERVED_STEMS or cleaned.lower().startswith("refdeck_tmp"):
+    if cleaned.lower() in WINDOWS_RESERVED_STEMS or cleaned.lower().startswith("refdeck_tmp"):
         raise InvalidReferenceNameError("Invalid group name.")
     if GROUP_NAME_RE.fullmatch(cleaned) is None:
         raise InvalidReferenceNameError(
@@ -307,7 +310,7 @@ def resolve_rename_target(old_name: str, new_name: str) -> str:
         raise InvalidReferenceNameError("Filename must start with a letter or digit.")
     if len(cleaned_stem) > 100:
         raise InvalidReferenceNameError("Filename must be 100 characters or fewer.")
-    if cleaned_stem.lower() in _WINDOWS_RESERVED_STEMS:
+    if cleaned_stem.lower() in WINDOWS_RESERVED_STEMS:
         raise InvalidReferenceNameError("Filename uses a reserved system name.")
 
     target_name = f"{cleaned_stem}{orig_ext}"

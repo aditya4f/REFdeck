@@ -310,7 +310,7 @@ refdeck
 Startup prints:
 
 ```text
-REFdeck v0.1.1
+REFdeck v0.1.2
 
   Project     /path/to/your/project
   Storage     /path/to/your/project/refds/
@@ -410,7 +410,7 @@ refdeck [serve] [-h] [-p PORT] [--no-browser] [-d DIRECTORY] [-s STORAGE] [--for
 | `-s`, `--storage STORAGE` | Configured `storage_dir` (`refds`) | Override storage folder name inside project. |
 | `--force` | `False` | Start even if an active session already exists for this project. |
 | `-v`, `--verbose` | `False` | Display active limits (`max_mb`, batch cap, rename/dedup state) and full tracebacks on unexpected errors. |
-| `-V`, `--version` | — | Print `REFdeck v0.1.1` and exit. |
+| `-V`, `--version` | — | Print `REFdeck v0.1.2` and exit. |
 
 **Examples:**
 
@@ -490,7 +490,7 @@ Exits `0` when all critical checks pass (`ok`/`warn`), or `1` if any check repor
 **Example output:**
 
 ```text
-REFdeck doctor (v0.1.1)
+REFdeck doctor (v0.1.2)
 
   ok    python            Python 3.14.10 on Termux/Android (aarch64)
   ok    image-validator   pure-Python validator active (zero native deps)

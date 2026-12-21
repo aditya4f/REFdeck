@@ -111,6 +111,11 @@ python -m pytest
   Linux and macOS, and install/smoke tests on Windows).
 - One web UI test additionally runs browser-side checks with `node` when it is
   installed; without `node` that part is skipped.
+- `tests/test_agent_discovery.py` checks coding-agent `@` file discovery with
+  the real `rg` (ripgrep) binary; those tests are skipped when `rg` is not on
+  `PATH`. Install it to run them (`pkg install ripgrep` on Termux,
+  `sudo apt-get install ripgrep` on Debian/Ubuntu, `brew install ripgrep` on
+  macOS). CI installs it, so they run there.
 - Pillow is installed by the `dev` extra; one test requires it.
 
 **Lint** (correctness rules only, configured in `pyproject.toml`):

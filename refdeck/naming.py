@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import PurePosixPath, PureWindowsPath
 import re
 
+from refdeck.config import WINDOWS_RESERVED_STEMS
+
 _VOWELS = frozenset("aeiouyAEIOUY")
 
 # Generic, camera, screenshot, messaging, or placeholder tokens that do not describe content.
@@ -157,12 +159,6 @@ _KNOWN_SHORT_TERMS = frozenset(
     }
 )
 
-_WINDOWS_RESERVED_STEMS = frozenset(
-    {"con", "prn", "aux", "nul"}
-    | {f"com{i}" for i in range(1, 10)}
-    | {f"lpt{i}" for i in range(1, 10)}
-)
-
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.IGNORECASE
 )
@@ -195,7 +191,7 @@ def sanitize_stem(original_filename: str | None) -> str | None:
         return None
     if cleaned.lower().startswith("refdeck_tmp"):
         return None
-    if cleaned.lower() in _WINDOWS_RESERVED_STEMS:
+    if cleaned.lower() in WINDOWS_RESERVED_STEMS:
         return None
 
     cleaned = cleaned[:80].rstrip("_-")

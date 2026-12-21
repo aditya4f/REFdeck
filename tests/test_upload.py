@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
 
 from refdeck.config import TEMP_FILE_PREFIX
@@ -231,5 +232,89 @@ def test_chunked_transfer_and_split_boundary_multipart(tmp_path: Path) -> None:
 
         assert b"200 OK" in resp_raw
         assert (storage.storage_dir / "ref1.png").read_bytes() == png
+    finally:
+        client.close()
+
+
+def test_rename_move_and_delete_succeed_even_if_terminal_callbacks_fail(tmp_path: Path) -> None:
+    def broken_callback(*_args):
+        raise RuntimeError("terminal output crashed")
+
+    token = generate_session_token()
+    client, config, storage = make_test_client(
+        tmp_path, token=token, on_rename=broken_callback, on_delete=broken_callback
+    )
+    try:
+        headers = {TOKEN_HEADER_NAME: config.token, "Content-Type": "application/json"}
+        upload = client.post(
+            "/api/upload",
+            headers={TOKEN_HEADER_NAME: config.token},
+            files=[
+                ("files", ("img.png", make_image_bytes("PNG"), "image/png")),
+                ("files", ("img.png", make_image_bytes("PNG", color=(1, 2, 3)), "image/png")),
+            ],
+        )
+        assert upload.status_code == 200, upload.text
+
+        renamed = client.post(
+            "/api/references/rename",
+            headers=headers,
+            body=json.dumps({"old_name": "ref1.png", "new_name": "hero"}).encode(),
+        )
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["renamed"]["name"] == "hero.png"
+
+        moved = client.post(
+            "/api/references/move",
+            headers=headers,
+            body=json.dumps({"ref_key": "hero.png", "group": "ui"}).encode(),
+        )
+        assert moved.status_code == 200, moved.text
+        assert moved.json()["moved"]["ref_key"] == "ui/hero.png"
+
+        deleted = client.delete("/api/references/ref2.png", headers=headers)
+        assert deleted.status_code == 200, deleted.text
+
+        cleaned = client.post("/api/actions/clean", headers=headers, body=b'{"confirm": true}')
+        assert cleaned.status_code == 200, cleaned.text
+        assert cleaned.json()["deleted_count"] == 1
+        assert storage.list_references() == []
+    finally:
+        client.close()
+
+
+def test_markdown_link_embeds_images_and_links_other_files(tmp_path: Path) -> None:
+    def ref(name: str, fmt: str, group: str = "") -> ReferenceFile:
+        rel = f"refds/{group}/{name}" if group else f"refds/{name}"
+        return ReferenceFile(
+            name=name,
+            index=None,
+            relative_path=rel,
+            path=tmp_path / rel,
+            size_bytes=1,
+            modified_at=0.0,
+            group=group,
+            fmt=fmt,
+        )
+
+    assert ref("banner.png", "PNG", "ui").markdown_link == "![banner](refds/ui/banner.png)"
+    assert ref("logo.svg", "SVG").markdown_link == "![logo](refds/logo.svg)"
+    assert ref("spec.pdf", "PDF").markdown_link == "[spec.pdf](refds/spec.pdf)"
+    assert ref("notes.md", "MD").markdown_link == "[notes.md](refds/notes.md)"
+
+    # The API exposes the same snippet the CLI copies.
+    token = generate_session_token()
+    client, config, _ = make_test_client(tmp_path, token=token)
+    try:
+        headers = {TOKEN_HEADER_NAME: config.token}
+        resp = client.post(
+            "/api/upload",
+            headers=headers,
+            files=[("files", ("desktop_ui.png", make_image_bytes("PNG"), "image/png"))],
+        )
+        assert resp.status_code == 200, resp.text
+        saved = resp.json()["uploaded"][0]
+        stem = saved["name"].rsplit(".", 1)[0]
+        assert saved["markdown"] == f"![{stem}]({saved['relative_path']})"
     finally:
         client.close()

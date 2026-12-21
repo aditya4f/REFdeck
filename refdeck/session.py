@@ -29,6 +29,7 @@ class SessionRecord:
     version: str
 
     def to_dict(self) -> dict[str, Any]:
+        """Serialize the record as stored in the session JSON file."""
         return {
             "pid": self.pid,
             "project_dir": self.project_dir,
