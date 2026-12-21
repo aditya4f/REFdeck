@@ -6,6 +6,8 @@ All notable changes to REFdeck are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-21
+
 ### Fixed
 
 - `python -m refdeck.commands_config`, which `rdinit` uses to install the
@@ -82,6 +84,7 @@ First release on PyPI: `pip install refdeck`.
 - Support for Linux, macOS, Windows and Android/Termux on Python 3.10–3.14,
   with no required runtime dependencies (optional `pillow` extra).
 
-[Unreleased]: https://github.com/aditya4f/REFdeck/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/aditya4f/REFdeck/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/aditya4f/REFdeck/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/aditya4f/REFdeck/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/aditya4f/REFdeck/releases/tag/v0.1.0
