@@ -128,6 +128,7 @@ class TerminalStyle:
         return self._wrap(_CYAN, text)
 
     def tone(self, name: str, text: str) -> str:
+        """Apply a style by name ("bold", "dim", "green", ...); unknown names leave text plain."""
         if name == "bold":
             return self.bold(text)
         if name == "dim":

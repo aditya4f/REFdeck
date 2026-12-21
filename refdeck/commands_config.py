@@ -11,7 +11,7 @@ import shlex
 import sys
 from typing import Any
 
-from .config import ConfigError, get_user_config_dir
+from .config import WINDOWS_RESERVED_STEMS, ConfigError, get_user_config_dir
 
 ACTION_ORDER: tuple[str, ...] = ("serve", "rename", "list", "clean", "config", "clip")
 
@@ -34,17 +34,6 @@ ACTION_DESCRIPTIONS: dict[str, str] = {
 }
 
 VALID_COMMAND_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-
-RESERVED_WINDOWS_NAMES: frozenset[str] = frozenset(
-    {
-        "con",
-        "prn",
-        "aux",
-        "nul",
-        *(f"com{i}" for i in range(1, 10)),
-        *(f"lpt{i}" for i in range(1, 10)),
-    }
-)
 
 RESERVED_INTERNAL_COMMANDS: frozenset[str] = frozenset({"rdinit"})
 _DISALLOWED_SUFFIXES: tuple[str, ...] = (".exe", ".bat", ".cmd", ".ps1", ".sh", ".py")
@@ -100,6 +89,17 @@ class CommandConfig:
             "aliases": {k: list(self.aliases.get(k, [])) for k in ACTION_ORDER},
             "source_path": str(self.source_path) if self.source_path else None,
         }
+
+
+def configured_command_name(action: str) -> str:
+    """Return the configured command name for `action`, or its default if the config is invalid.
+
+    Used for help text and hints, which must still render when commands.toml is broken.
+    """
+    try:
+        return load_commands_config().get_command(action)
+    except CommandConfigError:
+        return DEFAULT_COMMANDS[action]
 
 
 def get_repo_commands_path() -> Path | None:
@@ -266,7 +266,7 @@ def validate_command_name(name: Any, *, field_label: str) -> str:
             "and must start with a letter or digit."
         )
     lowered = cleaned.lower()
-    if lowered in RESERVED_WINDOWS_NAMES:
+    if lowered in WINDOWS_RESERVED_STEMS:
         raise CommandConfigError(f"{field_label} '{cleaned}' uses a reserved system name.")
     if lowered in RESERVED_INTERNAL_COMMANDS:
         raise CommandConfigError(
@@ -413,7 +413,11 @@ def load_commands_config(explicit_path: Path | None = None) -> CommandConfig:
 
     repo_toml = get_repo_commands_path()
     if repo_toml is not None and repo_toml.is_file():
-        parsed = parse_toml_text(repo_toml.read_text(encoding="utf-8"))
+        try:
+            content = repo_toml.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise CommandConfigError(f"Cannot read {repo_toml}: {exc}") from exc
+        parsed = parse_toml_text(content)
         # Validate repo file early so unknown keys or syntax issues fail loudly.
         validate_commands_mapping(parsed, source_path=repo_toml)
         merged = _merge_command_dicts(merged, parsed)
@@ -699,7 +703,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             cfg = load_commands_config()
             bin_dir, written = install_command_shims(target, cfg, repo_dir=repo_dir)
-        except CommandConfigError as exc:
+        except (CommandConfigError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
         names = ", ".join(p.name for p in written)
@@ -714,7 +718,11 @@ def main(argv: list[str] | None = None) -> int:
         names = [n for group in cfg.all_names_by_action().values() for n in group]
         print(", ".join(names))
         return 0
-    cfg = load_commands_config()
+    try:
+        cfg = load_commands_config()
+    except CommandConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     print(format_commands_toml(cfg), end="")
     return 0
 

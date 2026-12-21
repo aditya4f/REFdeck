@@ -22,7 +22,6 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_MAX_FILE_SIZE_MB = 15
 MIN_FILE_SIZE_MB = 1
 MAX_FILE_SIZE_MB = 100
-DEFAULT_MAX_FILE_SIZE_BYTES = DEFAULT_MAX_FILE_SIZE_MB * 1024 * 1024
 
 DEFAULT_MAX_FILES_PER_REQUEST = 20
 MIN_FILES_PER_REQUEST = 1
@@ -50,6 +49,13 @@ SUPPORTED_EXTENSIONS_GROUP = r"(?:png|jpg|webp|gif|bmp|svg|pdf|txt|md)"
 GROUP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")
 STORAGE_DIR_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
 
+# Device names Windows refuses as file stems (case-insensitive), e.g. "con.png".
+WINDOWS_RESERVED_STEMS = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
+
 # Canonical extensions and MIME types mapped from validated binary/structural format.
 FORMAT_TO_EXTENSION: dict[str, str] = {
     "PNG": ".png",
@@ -76,7 +82,6 @@ FORMAT_TO_MIME: dict[str, str] = {
 }
 
 PREVIEWABLE_IMAGE_FORMATS = frozenset({"PNG", "JPEG", "WEBP", "GIF", "BMP", "SVG"})
-TEXT_DOCUMENT_FORMATS = frozenset({"TXT", "MD"})
 
 ACCEPT_MIME_TYPES = (
     "image/png,image/jpeg,image/webp,image/gif,image/bmp,"

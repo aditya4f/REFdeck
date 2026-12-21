@@ -23,7 +23,6 @@ from refdeck.config import (
     ACCEPT_MIME_TYPES,
     DEFAULT_MAX_TEXT_PREVIEW_BYTES,
     FORMAT_TO_MIME,
-    PREVIEWABLE_IMAGE_FORMATS,
     RefdeckConfig,
     load_user_settings,
     reset_user_settings,
@@ -83,12 +82,6 @@ def _load_web_asset(filename: str) -> bytes:
 
 def _reference_to_dict(ref: ReferenceFile) -> dict[str, Any]:
     """Serialize ReferenceFile metadata for authenticated API responses."""
-    stem = Path(ref.name).stem
-    md_ref = (
-        f"![{stem}]({ref.relative_path})"
-        if ref.fmt in PREVIEWABLE_IMAGE_FORMATS
-        else f"[{ref.name}]({ref.relative_path})"
-    )
     return {
         "name": ref.name,
         "ref_key": ref.ref_key,
@@ -96,7 +89,7 @@ def _reference_to_dict(ref: ReferenceFile) -> dict[str, Any]:
         "format": ref.fmt,
         "relative_path": ref.relative_path,
         "path": str(ref.path),
-        "markdown": md_ref,
+        "markdown": ref.markdown_link,
         "size_bytes": ref.size_bytes,
         "modified_at": ref.modified_at,
     }
@@ -227,10 +220,6 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
             extra_headers=extra_headers,
             close_conn=close_conn,
         )
-
-    def _drain_discard_body(self) -> None:
-        """Close connection safely when rejecting unauthenticated/invalid requests with bodies."""
-        self.close_connection = True
 
     def _read_json_body(self, max_bytes: int = 8192) -> dict[str, Any]:
         """Read and parse a small bounded JSON request body."""
@@ -480,11 +469,8 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                         continue  # Already removed concurrently; nothing left to clean.
                     except StorageError as exc:
                         failed.append({"ref_key": ref.ref_key, "error": str(exc)})
-                if deleted_refs and self.server.on_delete is not None:
-                    try:
-                        self.server.on_delete(deleted_refs)
-                    except Exception:
-                        pass
+                if deleted_refs:
+                    self._run_callback(self.server.on_delete, deleted_refs)
                 if failed:
                     self._send_json(
                         500,
@@ -572,11 +558,7 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 except StorageError as exc:
                     self._send_storage_error(exc, "Unable to delete reference.")
                     return
-                if self.server.on_delete is not None:
-                    try:
-                        self.server.on_delete([deleted])
-                    except Exception:
-                        pass
+                self._run_callback(self.server.on_delete, [deleted])
                 self._send_json(200, {"deleted": _reference_to_dict(deleted)})
                 return
 
@@ -593,6 +575,16 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
                 )
             except OSError:
                 self.close_connection = True
+
+    @staticmethod
+    def _run_callback(callback: Callable[..., Any] | None, *args: Any) -> None:
+        """Invoke an optional terminal-UI hook; a failing hook must never break the response."""
+        if callback is None:
+            return
+        try:
+            callback(*args)
+        except Exception:
+            pass
 
     def _send_storage_error(self, exc: StorageError, default_msg: str) -> None:
         if isinstance(exc, InvalidReferenceNameError):
@@ -674,11 +666,7 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
             self._send_storage_error(exc, "Unable to move reference.")
             return
 
-        if self.server.on_rename is not None:
-            try:
-                self.server.on_rename(ref_key, moved)
-            except Exception:
-                pass
+        self._run_callback(self.server.on_rename, ref_key, moved)
         self._send_json(200, {"moved": _reference_to_dict(moved)})
 
     def _handle_rename(self) -> None:
@@ -700,20 +688,13 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
             self._send_storage_error(exc, "Unable to rename reference.")
             return
 
-        if self.server.on_rename is not None:
-            try:
-                self.server.on_rename(old_name, renamed)
-            except Exception:
-                pass
+        self._run_callback(self.server.on_rename, old_name, renamed)
 
         self._send_json(200, {"renamed": _reference_to_dict(renamed)})
 
     def _notify_upload_errors(self, errors: list[UploadItemError]) -> None:
-        if errors and self.server.on_upload_error is not None:
-            try:
-                self.server.on_upload_error(errors)
-            except Exception:
-                pass
+        if errors:
+            self._run_callback(self.server.on_upload_error, errors)
 
     def _handle_upload(self) -> None:
         # Snapshot live limits once so parsing and validation agree for this request.
@@ -809,11 +790,8 @@ class RefdeckRequestHandler(BaseHTTPRequestHandler):
             self._send_json(exc.status_code, {"detail": str(exc)})
             return
 
-        if result.uploaded and self.server.on_upload is not None:
-            try:
-                self.server.on_upload(result.uploaded)
-            except Exception:
-                pass
+        if result.uploaded:
+            self._run_callback(self.server.on_upload, result.uploaded)
 
         if result.errors:
             self._notify_upload_errors(result.errors)

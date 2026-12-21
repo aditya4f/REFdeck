@@ -6,7 +6,7 @@ import argparse
 import sys
 
 from refdeck import __version__
-from refdeck.commands_config import CommandConfigError, load_commands_config
+from refdeck.commands_config import configured_command_name
 from refdeck.config import get_rename_enabled, get_settings_path, set_rename_enabled
 from refdeck.term import (
     TerminalStyle,
@@ -17,16 +17,9 @@ from refdeck.term import (
 )
 
 
-def _configured_prog() -> str:
-    try:
-        return load_commands_config().get_command("rename")
-    except CommandConfigError:
-        return "rdrename"
-
-
 def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     """Create the argument parser for `rdrename`."""
-    cmd_name = prog or _configured_prog()
+    cmd_name = prog or configured_command_name("rename")
     parser = argparse.ArgumentParser(
         prog=cmd_name,
         description=f"Toggle smart image renaming ON or OFF (e.g. `{cmd_name} ON` or `{cmd_name} OFF`).",
@@ -106,7 +99,7 @@ def _run_rdrename_impl(args: argparse.Namespace, cmd_name: str) -> int:
 
 def run_rdrename(argv: list[str] | None = None) -> int:
     """Execute `rdrename` CLI and return exit code."""
-    cmd_name = _configured_prog()
+    cmd_name = configured_command_name("rename")
     parser = build_parser(prog=cmd_name)
     args = parser.parse_args(argv)
     try:

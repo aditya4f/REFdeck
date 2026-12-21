@@ -41,6 +41,7 @@ class DiagnosticCheck:
     hint: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """Serialize the check for `refdeck doctor --json`."""
         return {
             "name": self.name,
             "status": self.status,

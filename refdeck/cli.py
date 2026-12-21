@@ -19,7 +19,7 @@ import webbrowser
 
 from refdeck import __version__
 from refdeck.clipboard import copy_text
-from refdeck.commands_config import CommandConfigError, load_commands_config
+from refdeck.commands_config import CommandConfigError, configured_command_name, load_commands_config
 from refdeck.config import (
     DEFAULT_HOST,
     RefdeckConfig,
@@ -87,17 +87,9 @@ def _valid_port(value: str) -> int:
     return port
 
 
-def _configured_prog(action: str, fallback: str) -> str:
-    """Return configured command name for parser help text."""
-    try:
-        return load_commands_config().get_command(action)
-    except CommandConfigError:
-        return fallback
-
-
 def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     """Create the argument parser for `refdeck` server mode and subcommands."""
-    cmd = prog or _configured_prog("serve", "refdeck")
+    cmd = prog or configured_command_name("serve")
     parser = argparse.ArgumentParser(
         prog=cmd,
         description="Start a local upload server saving reference files into refds/.",
@@ -204,6 +196,7 @@ class BrowserLaunchResult:
 
     @property
     def ok(self) -> bool:
+        """True unless the launch definitely failed ("unverified" counts as ok)."""
         return self.status != "failed"
 
 
@@ -632,7 +625,7 @@ def run_open(argv: list[str] | None = None) -> int:
     if active is None:
         print_error(
             "no active REFdeck server found for this project",
-            hint=f"run '{_configured_prog('serve', 'refdeck')}' in this directory to start a server",
+            hint=f"run '{configured_command_name('serve')}' in this directory to start a server",
         )
         return 1
 

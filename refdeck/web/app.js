@@ -20,7 +20,6 @@
   const themeModeNote = document.getElementById("theme-mode-note");
 
   const dropZone = document.getElementById("drop-zone");
-  const uploadGroupRow = document.getElementById("upload-group-row");
   const uploadGroupInput = document.getElementById("upload-group-input");
   const groupDatalist = document.getElementById("group-datalist");
   const fileInput = document.getElementById("file-input");

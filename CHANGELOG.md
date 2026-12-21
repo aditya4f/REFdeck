@@ -6,6 +6,23 @@ All notable changes to REFdeck are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `python -m refdeck.commands_config`, which `rdinit` uses to install the
+  commands, now prints a one-line `error:` message instead of a Python
+  traceback when the bin directory cannot be written or `commands.toml` is
+  invalid. The exit code is unchanged. An unreadable repository
+  `commands.toml` is now reported as a configuration error, like the user and
+  `REFDECK_COMMANDS_FILE` files already were, so help text falls back to the
+  default command names instead of crashing.
+
+### Changed
+
+- Internal cleanup with no change to commands, settings or the web API:
+  removed unused code, and merged duplicated helpers (Windows reserved names,
+  configured command names, Markdown reference links, server notification
+  hooks) into one place each.
+
 ## [0.1.1] - 2026-12-19
 
 ### Fixed
